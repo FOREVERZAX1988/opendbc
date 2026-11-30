@@ -183,13 +183,14 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
   def update_hud(self, CC, CC_SP, CS):
     """The alert frame at 2 Hz, mirroring the camera's own HUD state.
 
-    The hands-on-wheel warning is the steerRequired alert above the LKAS speed floor, as
-    DashSteerWarning lets it through. The MADS white wheel rides the same frame.
+    The hands-on-wheel warning is the steerRequired alert above the LKAS speed floor on a car
+    with the head-up display, as DashSteerWarning lets it through. The MADS white wheel rides
+    the same frame.
     """
     visual_alert = CC.hudControl.visualAlert
     steer_required = visual_alert == VisualAlert.steerRequired
     # TODO: find a way to silence audible warnings so we can add more hud alerts
-    steer_required = steer_required and CS.lkas_allowed_speed
+    steer_required = steer_required and CS.lkas_allowed_speed and CS.hud_fitted
     steer_required = self.dash_steer_warning.update(self.frame, steer_required, CC.latActive, CC.enabled,
                                                     CS.out.brakePressed)
     white = self.update_white_hud(CC, CC_SP, CS, self.radar_session.handback_active)

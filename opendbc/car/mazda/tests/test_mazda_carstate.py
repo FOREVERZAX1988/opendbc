@@ -27,6 +27,7 @@ CAM_EMPTY = 0x21d
 CAM_PEDESTRIAN = 0x25d
 CAM_TRAFFIC_SIGNS = 0x35f
 NAV_SPEED_LIMIT = 0x3d1
+CLUSTER_DISPLAY = 0x4f3
 GEAR = 0x228
 EPB = 0x79
 RADAR_UDS_RESP = 0x76c
@@ -430,6 +431,26 @@ class TestNavSpeedLimit:
 
   def test_metric_nav_limit(self):
     assert speed_limit(packer().make_can_msg("NAV_SPEED_LIMIT", 0, {"SPEED_SIGN_UNIT": 2, "SPEED_SIGN": 60})) == pytest.approx(60 * CV.KPH_TO_MS)
+
+
+class TestHudFitted:
+  """CLUSTER_DISPLAY (0x4F3, car bus) is the cluster's display frame. HUD_TYPE (byte 7 bits 4-3) is its own
+  report of the head-up display: 2 on every car that has one, 0 without, constant from the first
+  frame of an ignition. Named from the infotainment firmware, which reads the same field as
+  MULTIDISPLD_HUD_TYPE. Payloads are real captures."""
+
+  @pytest.mark.parametrize("payload, expected", [
+    ("2410008403800970", True),   # CX-5 2023 Premium Plus (route 00000278), head-up display
+    ("2410006c03800170", True),   # the same car in park at the end of a drive: HUD_ACTIVE (byte 6 bit 3) down
+    ("1a88009605b40970", True),   # CX-9 (cx9_route_04)
+    ("2450000003c50160", False),  # CX-5 2025 Select (route_27), none
+    ("24100000038e0100", False),  # CX-5 2016 (route_ke_0b), none
+    (None, False),                # the frame never arrives
+  ], ids=["cx5_hud", "cx5_hud_dark", "cx9_hud", "cx5_select", "cx5_ke", "no_frame"])
+  def test_follows_the_cluster(self, payload, expected):
+    CI = car_interface(alpha_long=False)
+    feed(CI, 0, *([(CLUSTER_DISPLAY, bytes.fromhex(payload), 0)] if payload else []))
+    assert CI.CS.hud_fitted == expected
 
 
 class TestMainOffDebounce:

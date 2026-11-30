@@ -5,13 +5,14 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 The hands-on-wheel frame on the car's own dash: the rules are DashSteerWarning's docstring, the
-frame the cluster draws is mazdacan.create_alert_command's.
+frame the cluster draws is mazdacan.create_alert_command's. It goes only to a car whose cluster
+reports the head-up display; without one the cluster chimes and draws nothing.
 """
 
 import pytest
 
 from opendbc.car.mazda.carcontroller import DASH_STEER_WARNING_QUIET_FRAMES, HUD_ALERT_FRAMES
-from opendbc.car.mazda.tests.conftest import CAM_LANEINFO, VisualAlert, frames, hands_code, step
+from opendbc.car.mazda.tests.conftest import CAM_LANEINFO, CRZ_CTRL, VisualAlert, crz_ctrl_hands_off, frames, hands_code, step
 
 WARNING = (0b111, 1, 1)
 IDLE = (0, 0, 0)
@@ -20,6 +21,7 @@ ALERT = dict(visual_alert=VisualAlert.steerRequired)
 OFF = dict(enabled=False, long_active=False, lat_active=False)
 CRUISE = dict(enabled=True, long_active=False, lat_active=True)
 MADS_ONLY = dict(enabled=False, long_active=False, lat_active=True)
+OP_LONG = dict(enabled=True, long_active=True, lat_active=True)
 
 
 def drive(cc, cs, cycles, **kwargs) -> list[tuple[int, int, int]]:
@@ -46,12 +48,25 @@ def warning_up(cc, cs, **mode):
   (MADS_ONLY, ALERT, WARNING),
   (CRUISE, {}, IDLE),
   (CRUISE, dict(ALERT, lkas_allowed_speed=False), IDLE),
+  (CRUISE, dict(ALERT, hud_fitted=False), IDLE),
   (OFF, ALERT, IDLE),
-], ids=["cruise", "mads_only", "no_alert", "below_speed_floor", "not_steering"])
+], ids=["cruise", "mads_only", "no_alert", "below_speed_floor", "no_hud", "not_steering"])
 def test_mirror(stock_cc, stock_cs, mode, extra, expected):
   settle(stock_cc, stock_cs, **mode)
   # exactly the two cadence slots in 2 * HUD_ALERT_FRAMES cycles, nothing off-cadence
   assert drive(stock_cc, stock_cs, 2 * HUD_ALERT_FRAMES, **extra, **mode) == [expected, expected]
+
+
+@pytest.mark.parametrize("hud_fitted, expected", [(True, {(0, 0), (1, 9)}), (False, {(0, 0)})], ids=["hud", "no_hud"])
+def test_radar_hands_off_pair_follows_the_frame(cc, cs, hud_fitted, expected):
+  # openpilot longitudinal: our CRZ_CTRL mirrors the dash frame as the stock radar does,
+  # from the cadence slot that sends it on
+  settle(cc, cs, hud_fitted=hud_fitted, **OP_LONG)
+  pairs = set()
+  for _ in range(2 * HUD_ALERT_FRAMES):
+    _, out = step(cc, cs, hud_fitted=hud_fitted, **ALERT, **OP_LONG)
+    pairs.update(crz_ctrl_hands_off(d) for d in frames(out, CRZ_CTRL))
+  assert pairs == expected
 
 
 class TestQuietWindow:
