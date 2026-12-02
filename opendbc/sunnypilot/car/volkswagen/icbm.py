@@ -12,10 +12,11 @@ from opendbc.sunnypilot.car.intelligent_cruise_button_management_interface_base 
 
 SendButtonState = structs.IntelligentCruiseButtonManagement.SendButtonState
 
-# Engaged, VW's resume tip raises the set speed a step and the set tip lowers it
+# The +/- tips step the set speed (1 mph or km/h a tap on an ID.4). Not set or resume: engaged,
+# the set tip sets the current speed, so a "decrease" would drop the set speed to it
 BUTTON_SIGNALS = {
-  SendButtonState.increase: "GRA_Tip_Wiederaufnahme",
-  SendButtonState.decrease: "GRA_Tip_Setzen",
+  SendButtonState.increase: "GRA_Tip_Hoch",
+  SendButtonState.decrease: "GRA_Tip_Runter",
 }
 # GRA_ACC_01 signals copied from the stalk so the frame reads as its own
 GRA_PASSTHROUGH = ("GRA_Hauptschalter", "GRA_Typ_Hauptschalter", "GRA_Codierung", "GRA_Tip_Stufe_2", "GRA_ButtonTypeInfo")

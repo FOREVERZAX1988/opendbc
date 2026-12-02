@@ -106,8 +106,8 @@ class TestIcbm:
     CS = SimpleNamespace(out=SimpleNamespace(cruiseState=SimpleNamespace(enabled=enabled)), gra_stock_values=gra or GRA_IDLE)
     return self.icbm.update_icbm(CC_SP, CS, self.packer, frame, self.icbm.last_button_frame, 2, ready)
 
-  @pytest.mark.parametrize("button, signal", [(SendButtonState.increase, "GRA_Tip_Wiederaufnahme"),
-                                              (SendButtonState.decrease, "GRA_Tip_Setzen")])
+  @pytest.mark.parametrize("button, signal", [(SendButtonState.increase, "GRA_Tip_Hoch"),
+                                              (SendButtonState.decrease, "GRA_Tip_Runter")])
   def test_tap(self, button, signal):
     sends = self.send(button)
     assert len(sends) == 1
