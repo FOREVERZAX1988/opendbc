@@ -5,6 +5,7 @@ import unittest
 from opendbc.car.structs import CarParams
 from opendbc.car.volkswagen.values import VolkswagenSafetyFlags
 import opendbc.safety.tests.common as common
+from opendbc.sunnypilot.car.volkswagen.values_ext import VolkswagenSafetyFlagsSP
 
 MAX_ACCEL = 2.0
 MIN_ACCEL = -3.5
@@ -21,6 +22,7 @@ ACC_OVERRIDE = 4
 
 # MEB message IDs
 MSG_ACC_18     = 0x14D
+MSG_GRA_ACC_01 = 0x12B
 MSG_KLR_01     = 0x25D
 MSG_TA_01      = 0x26B
 MSG_ACC_19     = 0x300
@@ -155,9 +157,19 @@ class TestVolkswagenMebSafetyBase(common.CarSafetyTest, common.CurvatureSteering
     values = {"EPS_Lenkmoment": abs(torque), "EPS_VZ_Lenkmoment": torque < 0}
     return self.packer.make_can_msg_safety("LH_EPS_03", 0, values)
 
-  def _button_msg(self, cancel=0, resume=0, _set=0, bus=2):
-    values = {"GRA_Abbrechen": cancel, "GRA_Tip_Setzen": _set, "GRA_Tip_Wiederaufnahme": resume}
+  def _button_msg(self, cancel=0, resume=0, _set=0, bus=2, up=0, down=0):
+    values = {"GRA_Abbrechen": cancel, "GRA_Tip_Setzen": _set, "GRA_Tip_Wiederaufnahme": resume,
+              "GRA_Tip_Hoch": up, "GRA_Tip_Runter": down}
     return self.packer.make_can_msg_safety("GRA_ACC_01", bus, values)
+
+  def _lkas_button_msg(self, enabled):
+    return self.packer.make_can_msg_safety("SMLS_01", 0, {"FAS_Taster": enabled})
+
+  def _aeb_msg(self, active):
+    return self.packer.make_can_msg_safety("AWV_03", 2, {"AEB_Active": active})
+
+  def _ignore_frequency_check_msgs(self):
+    return [self._lkas_button_msg(False)]
 
   def test_curvature_measurements(self):
     self._rx(self._curvature_meas_msg(0.15))
@@ -229,6 +241,50 @@ class TestVolkswagenMebSafetyBase(common.CarSafetyTest, common.CurvatureSteering
             # controls_allowed is checked if actuation bit is 1, else the curvature must be zero (inactive)
             should_tx = controls_allowed if steer_req else round(curvature_cmd * self.CURVATURE_TO_CAN) == 0
             self.assertEqual(should_tx, self._tx(self._curvature_cmd_msg(curvature_cmd, steer_req=steer_req, power=50 if steer_req else 0)))
+class TestVolkswagenMebStockSafety(TestVolkswagenMebSafetyBase):
+  DBC = "vw_meb_generated"
+  SAFETY_MODEL = CarParams.SafetyModel.volkswagenMeb
+  _safety_param_sp = VolkswagenSafetyFlagsSP.MEB_STOCK_ACC
+
+  TX_MSGS = [[MSG_HCA_03, 0], [MSG_LDW_02, 0], [MSG_GRA_ACC_01, 0], [MSG_GRA_ACC_01, 2],
+             [MSG_KLR_01, 0], [MSG_KLR_01, 2]]
+  FWD_BLACKLISTED_ADDRS = {0: [MSG_KLR_01], 2: [MSG_HCA_03, MSG_LDW_02]}
+  RELAY_MALFUNCTION_ADDRS = {0: (MSG_HCA_03, MSG_LDW_02), 2: (MSG_KLR_01,)}
+
+  def test_spam_cancel_safety_check(self):
+    # cancel alone at any time, the set speed buttons (ICBM) only while engaged
+    buttons = ({"_set": 1}, {"resume": 1}, {"up": 1}, {"down": 1})
+    for bus in (0, 2):
+      self.safety.set_controls_allowed(0)
+      self.assertTrue(self._tx(self._button_msg(cancel=1, bus=bus)))
+      for button in buttons:
+        self.assertFalse(self._tx(self._button_msg(bus=bus, **button)), button)
+        self.assertFalse(self._tx(self._button_msg(cancel=1, bus=bus, **button)), button)
+      self.safety.set_controls_allowed(1)
+      for button in buttons:
+        self.assertTrue(self._tx(self._button_msg(bus=bus, **button)), button)
+
+  def test_main_switch_off_disables_controls(self):
+    # stock ACC: controls follow TSK engaged, and main off exits them as well
+    for tsk_status in range(8):
+      self.safety.set_controls_allowed(True)
+      self._rx(self.packer.make_can_msg_safety("Motor_51", 0, {"TSK_Status": tsk_status}))
+      self.assertEqual(tsk_status in (3, 4, 5), self.safety.get_controls_allowed())
+
+  def test_set_resume_do_not_engage(self):
+    # stock ACC engages from TSK_Status only
+    self._rx(self._tsk_status_msg(False, main_switch=True))
+    for button in ("set", "resume"):
+      self._rx(self._button_msg(_set=(button == "set"), resume=(button == "resume"), bus=0))
+      self._rx(self._button_msg(bus=0))
+      self.assertFalse(self.safety.get_controls_allowed())
+
+
+class TestVolkswagenMebGen2StockSafety(TestVolkswagenMebStockSafety):
+  DBC = "vw_meb_2024_generated"
+  SAFETY_PARAM = VolkswagenSafetyFlags.MEB_ALT_CRC
+
+
 class TestVolkswagenMebSafety(TestVolkswagenMebSafetyBase):
   DBC = "vw_meb_generated"
   SAFETY_MODEL = CarParams.SafetyModel.volkswagenMeb
@@ -299,6 +355,17 @@ class TestVolkswagenMebSafety(TestVolkswagenMebSafetyBase):
         send = (controls_allowed and MIN_ACCEL <= accel <= MAX_ACCEL) or is_inactive_accel
         self.safety.set_controls_allowed(controls_allowed)
         self.assertEqual(send, self._tx(self._accel_msg(accel)), (controls_allowed, accel))
+
+  def _ignore_frequency_check_msgs(self):
+    return [self._lkas_button_msg(False), self._aeb_msg(False)]
+
+  def test_stock_aeb_blocks_accel(self):
+    self.safety.set_controls_allowed(True)
+    for aeb in (True, False):
+      self._rx(self._aeb_msg(aeb))
+      self.assertEqual(not aeb, self._tx(self._accel_msg(0.5)))
+      self.assertEqual(not aeb, self._tx(self._accel_msg(-1.0)))
+      self.assertTrue(self._tx(self._accel_msg(self.INACTIVE_ACCEL)))
 
   def test_accel_override_with_gas(self):
     self.safety.set_controls_allowed(True)

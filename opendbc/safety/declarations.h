@@ -352,6 +352,7 @@ typedef struct {
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
+  bool volkswagen_stock_aeb;
 
   // sunnypilot
   int gas_interceptor_prev;

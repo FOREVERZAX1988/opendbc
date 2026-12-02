@@ -111,6 +111,8 @@ def has_speed_limit(CP: structs.CarParams, CP_SP: structs.CarParamsSP | None) ->
   """Whether carstate_ext fills CarStateSP.speedLimit (the limit the car shows)."""
   if CP.brand == "hyundai":
     return CP_SP is not None and bool(CP_SP.flags & (HyundaiFlagsSP.SPEED_LIMIT_AVAILABLE | HyundaiFlagsSP.HAS_LKAS12))
+  if CP.brand == "volkswagen":
+    return bool(CP.flags & VolkswagenFlags.MEB)
   return CP.brand in ("mazda", "tesla", "toyota")
 
 

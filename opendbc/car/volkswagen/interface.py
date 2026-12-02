@@ -5,6 +5,8 @@ from opendbc.car.volkswagen.carstate import CarState
 from opendbc.car.volkswagen.radar_interface import RadarInterface
 from opendbc.car.volkswagen.values import CanBus, CAR, DBC, NetworkLocation, TransmissionType, VolkswagenFlags, VolkswagenSafetyFlags
 
+from opendbc.sunnypilot.car.volkswagen.values_ext import VolkswagenSafetyFlagsSP
+
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
@@ -143,5 +145,19 @@ class CarInterface(CarInterfaceBase):
     if CAN.pt >= 4:
       safety_configs.insert(0, get_safety_config(structs.CarParams.SafetyModel.noOutput))
     ret.safetyConfigs = safety_configs
+
+    return ret
+
+  @staticmethod
+  def _get_params_sp(stock_cp: structs.CarParams, ret: structs.CarParamsSP, candidate, fingerprint: dict[int, dict[int, int]],
+                     car_fw: list[structs.CarParams.CarFw], alpha_long: bool, is_release_sp: bool, docs: bool) -> structs.CarParamsSP:
+    if stock_cp.flags & VolkswagenFlags.MEB:
+      # MEB keeps its stock ACC, with openpilot longitudinal behind the alpha toggle as on the other platforms
+      stock_cp.alphaLongitudinalAvailable = stock_cp.networkLocation == NetworkLocation.gateway or docs
+      stock_cp.openpilotLongitudinalControl = alpha_long and stock_cp.alphaLongitudinalAvailable
+      stock_cp.pcmCruise = not stock_cp.openpilotLongitudinalControl
+      if stock_cp.pcmCruise:
+        ret.safetyParam |= VolkswagenSafetyFlagsSP.MEB_STOCK_ACC
+        ret.intelligentCruiseButtonManagementAvailable = True
 
     return ret

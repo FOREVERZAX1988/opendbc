@@ -5,12 +5,17 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.volkswagen.values import DBC, CanBus, NetworkLocation, TransmissionType, GearShifter, \
                                                       CarControllerParams, VolkswagenFlags
 
+from opendbc.sunnypilot.car.volkswagen.carstate_ext import CarStateExt
+from opendbc.sunnypilot.car.volkswagen.mads import MadsCarState
+
 ButtonType = structs.CarState.ButtonEvent.Type
 
 
-class CarState(CarStateBase):
+class CarState(CarStateBase, MadsCarState, CarStateExt):
   def __init__(self, CP, CP_SP):
     super().__init__(CP, CP_SP)
+    MadsCarState.__init__(self, CP, CP_SP)
+    CarStateExt.__init__(self, CP, CP_SP)
     self.frame = 0
     self.eps_init_complete = False
     self.tsk_recovery_timer = 0
@@ -57,7 +62,10 @@ class CarState(CarStateBase):
     elif self.CP.flags & VolkswagenFlags.MLB:
       return self.update_mlb(pt_cp, cam_cp, ext_cp, alt_cp)
     elif self.CP.flags & VolkswagenFlags.MEB:
-      return self.update_meb(pt_cp, cam_cp, ext_cp)
+      ret, ret_sp = self.update_meb(pt_cp, cam_cp, ext_cp)
+      MadsCarState.update_mads(self, ret, pt_cp)
+      CarStateExt.update_ext(self, ret, ret_sp, cam_cp, ext_cp)
+      return ret, ret_sp
     else:
       return self.update_mqb(pt_cp, cam_cp, ext_cp)
 
@@ -461,6 +469,7 @@ class CarState(CarStateBase):
     cam_messages = []
     if CP.networkLocation == NetworkLocation.gateway:
       cam_messages.append(("AWV_03", 1)) # Front Collision Detection (1 Hz when inactive, 50 Hz when active)
+    CarStateExt.get_parser(cam_messages)
 
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, CanBus(CP).pt),
