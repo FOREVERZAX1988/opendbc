@@ -18,4 +18,8 @@ class MadsCarState(MadsCarStateBase):
   def update_mads(self, ret: structs.CarState, pt_cp: CANParser) -> None:
     self.prev_lkas_button = self.lkas_button
     self.lkas_button = int(pt_cp.vl["SMLS_01"]["FAS_Taster"])
-    ret.buttonEvents = [*ret.buttonEvents, *create_button_events(self.lkas_button, self.prev_lkas_button, LKAS_BUTTON)]
+    lkas_events = create_button_events(self.lkas_button, self.prev_lkas_button, LKAS_BUTTON)
+    if lkas_events:
+      # ret is a capnp builder: assigning a list built from its own buttonEvents orphans them first, so the
+      # cruise button events would read back as (unknown, released). Copy them out before reassigning.
+      ret.buttonEvents = [*(be.copy() for be in ret.buttonEvents), *lkas_events]

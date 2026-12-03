@@ -129,3 +129,25 @@ class TestIcbm:
     assert self.send(SendButtonState.increase, ready=False) == []
     assert self.send(SendButtonState.increase, gra={**GRA_IDLE, "GRA_Tip_Hoch": 1}) == []
     assert self.send(SendButtonState.increase, gra={**GRA_IDLE, "GRA_Verstellung_Zeitluecke": 3}) == []
+
+
+class TestMadsButtonEvents:
+  """update_mads appends to the cruise button events update_meb already set on a capnp builder"""
+
+  def test_cruise_events_survive_the_lkas_button(self):
+    from opendbc.sunnypilot.car.volkswagen.mads import MadsCarState
+    ButtonType = structs.CarState.ButtonEvent.Type
+    mads = MadsCarState(structs.CarParams(), structs.CarParamsSP())
+    ret = structs.CarState()
+    ret.buttonEvents = [structs.CarState.ButtonEvent(type=ButtonType.setCruise, pressed=False)]
+    mads.update_mads(ret, SimpleNamespace(vl={"SMLS_01": {"FAS_Taster": 1}}))
+    assert [(be.type, be.pressed) for be in ret.buttonEvents] == [(ButtonType.setCruise, False), (ButtonType.lkas, True)]
+
+  def test_cruise_events_untouched_without_the_lkas_button(self):
+    from opendbc.sunnypilot.car.volkswagen.mads import MadsCarState
+    ButtonType = structs.CarState.ButtonEvent.Type
+    mads = MadsCarState(structs.CarParams(), structs.CarParamsSP())
+    ret = structs.CarState()
+    ret.buttonEvents = [structs.CarState.ButtonEvent(type=ButtonType.resumeCruise, pressed=True)]
+    mads.update_mads(ret, SimpleNamespace(vl={"SMLS_01": {"FAS_Taster": 0}}))
+    assert [(be.type, be.pressed) for be in ret.buttonEvents] == [(ButtonType.resumeCruise, True)]
