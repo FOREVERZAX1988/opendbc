@@ -159,5 +159,7 @@ class CarInterface(CarInterfaceBase):
       if stock_cp.pcmCruise:
         ret.safetyParam |= VolkswagenSafetyFlagsSP.MEB_STOCK_ACC
         ret.intelligentCruiseButtonManagementAvailable = True
+    else:
+      ret.intelligentCruiseButtonManagementAvailable = True
 
     return ret

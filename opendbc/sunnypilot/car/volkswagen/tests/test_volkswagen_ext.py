@@ -17,7 +17,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.volkswagen.interface import CarInterface
 from opendbc.car.volkswagen.values import CAR, DBC, NetworkLocation
 from opendbc.sunnypilot.car.volkswagen.carstate_ext import VzeSpeedLimit
-from opendbc.sunnypilot.car.volkswagen.icbm import IntelligentCruiseButtonManagementInterface
+from opendbc.sunnypilot.car.volkswagen.icbm_meb import MebIntelligentCruiseButtonManagement
 from opendbc.sunnypilot.car.volkswagen.values_ext import VolkswagenSafetyFlagsSP
 
 SendButtonState = structs.IntelligentCruiseButtonManagement.SendButtonState
@@ -96,7 +96,7 @@ GRA_IDLE = {"COUNTER": 3, "GRA_Hauptschalter": 1, "GRA_Typ_Hauptschalter": 0, "G
 class TestIcbm:
   def setup_method(self):
     CP, CP_SP = get_params(alpha_long=False)
-    self.icbm = IntelligentCruiseButtonManagementInterface(CP, CP_SP)
+    self.icbm = MebIntelligentCruiseButtonManagement(CP, CP_SP)
     self.packer = CANPacker(DBC_PT)
     self.parser = CANParser(DBC_PT, [("GRA_ACC_01", float("nan"))], 2)
 
@@ -104,7 +104,7 @@ class TestIcbm:
     CC_SP = structs.CarControlSP()
     CC_SP.intelligentCruiseButtonManagement.sendButton = button
     CS = SimpleNamespace(out=SimpleNamespace(cruiseState=SimpleNamespace(enabled=enabled)), gra_stock_values=gra or GRA_IDLE)
-    return self.icbm.update_icbm(CC_SP, CS, self.packer, frame, self.icbm.last_button_frame, 2, ready)
+    return self.icbm.update_icbm(CC_SP, CS, self.packer, frame, 2, ready)
 
   @pytest.mark.parametrize("button, signal", [(SendButtonState.increase, "GRA_Tip_Hoch"),
                                               (SendButtonState.decrease, "GRA_Tip_Runter")])

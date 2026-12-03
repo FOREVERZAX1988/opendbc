@@ -1,61 +1,96 @@
 """
-Copyright (c) 2026-, Zeph Leggett.
+Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 
-This file is part of zoompilot and is licensed under the MIT License.
+This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import math
+
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.can_definitions import CanData
-from opendbc.car.volkswagen.values import CarControllerParams
-from opendbc.sunnypilot.car.icbm_actuation_profile import get_actuation_profile
+from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.volkswagen.values import CAR, CarControllerParams, VolkswagenFlags
 from opendbc.sunnypilot.car.intelligent_cruise_button_management_interface_base import IntelligentCruiseButtonManagementInterfaceBase
+from opendbc.sunnypilot.car.volkswagen import mlbcan_ext, mqbcan_ext, pqcan_ext
 
+ButtonType = structs.CarState.ButtonEvent.Type
 SendButtonState = structs.IntelligentCruiseButtonManagement.SendButtonState
 
-# The +/- tips step the set speed (1 mph or km/h a tap on an ID.4). Not set or resume: engaged,
-# the set tip sets the current speed, so a "decrease" would drop the set speed to it
-BUTTON_SIGNALS = {
-  SendButtonState.increase: "GRA_Tip_Hoch",
-  SendButtonState.decrease: "GRA_Tip_Runter",
+BURST_FRAMES = 3
+COOLDOWN_TIME = 0.2
+
+ACCEL_DECEL = {
+  SendButtonState.increase: ButtonType.accelCruise,
+  SendButtonState.decrease: ButtonType.decelCruise,
 }
-# GRA_ACC_01 signals copied from the stalk so the frame reads as its own
-GRA_PASSTHROUGH = ("GRA_Hauptschalter", "GRA_Typ_Hauptschalter", "GRA_Codierung", "GRA_Tip_Stufe_2", "GRA_ButtonTypeInfo")
+RESUME_SET = {
+  SendButtonState.increase: ButtonType.resumeCruise,
+  SendButtonState.decrease: ButtonType.setCruise,
+}
+
+# on these cars accel/decel jump the set speed to the next coarse step; resume/set move it by one unit
+COARSE_STEP_CARS = (CAR.SEAT_ATECA_MK1, CAR.VOLKSWAGEN_GOLF_MK7, CAR.VOLKSWAGEN_ATLAS_MK1)
+COARSE_STEP_METRIC = 10  # km/h
+COARSE_STEP_IMPERIAL = 5  # mph
 
 
-def create_set_speed_button(packer, bus, gra_stock_values, signal: str) -> CanData:
-  values = {s: gra_stock_values[s] for s in GRA_PASSTHROUGH}
-  values.update({
-    "COUNTER": (gra_stock_values["COUNTER"] + 1) % 16,
-    signal: 1,
-  })
-  return packer.make_can_msg("GRA_ACC_01", bus, values)
+def coarse_step_fits(v_cruise: int, v_target: float, increase: bool, step: int) -> bool:
+  if increase:
+    return (math.floor(v_cruise / step) + 1) * step <= v_target
+  return (math.ceil(v_cruise / step) - 1) * step >= v_target
 
 
 class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManagementInterfaceBase):
-  """MEB stock ACC. A tap is one GRA_ACC_01 frame right after the stalk's own, as the stock
-  cancel and resume go; the safety passes the set speed buttons only while ACC is engaged."""
-
   def __init__(self, CP, CP_SP):
     super().__init__(CP, CP_SP)
-    self.tap_period = 1. / get_actuation_profile(CP.brand).tap_rate_hz
-    # GRA_ACC_01's driver buttons: a forged frame would hide the driver's own press
-    self.gra_buttons = [b for b in CarControllerParams(CP).BUTTONS if b.can_addr == "GRA_ACC_01"]
 
-  def update_icbm(self, CC_SP, CS, packer, frame, last_button_frame, bus, gra_frame_free: bool) -> list[CanData]:
-    """gra_frame_free: a GRA_ACC_01 frame is due and the stock cancel or resume doesn't own it."""
-    can_sends: list[CanData] = []
+    if CP.flags & VolkswagenFlags.PQ:
+      self.can_ext = pqcan_ext
+    elif CP.flags & VolkswagenFlags.MLB:
+      self.can_ext = mlbcan_ext
+    else:
+      self.can_ext = mqbcan_ext
+
+    self.button_signals = {b.event_type: b.can_msg for b in CarControllerParams(CP).BUTTONS}
+    self.coarse_step_car = CP.carFingerprint in COARSE_STEP_CARS
+    self.request = SendButtonState.none
+    self.button = ButtonType.unknown
+    self.counter = 0
+    self.frames_left = 0
+
+  def choose_button(self, CS, v_target: float) -> ButtonType:
+    if not self.coarse_step_car:
+      return ACCEL_DECEL[self.request]
+
+    speed_conv, step = (CV.MS_TO_KPH, COARSE_STEP_METRIC) if CS.is_metric else (CV.MS_TO_MPH, COARSE_STEP_IMPERIAL)
+    v_cruise = round(CS.out.cruiseState.speedCluster * speed_conv)
+    if coarse_step_fits(v_cruise, v_target, self.request == SendButtonState.increase, step):
+      return ACCEL_DECEL[self.request]
+    return RESUME_SET[self.request]
+
+  def update_icbm(self, CS, CC, CC_SP, packer, CAN, frame, gra_send_ready) -> list[CanData]:
+    can_sends = []
     self.CC_SP = CC_SP
     self.ICBM = CC_SP.intelligentCruiseButtonManagement
     self.frame = frame
-    self.last_button_frame = last_button_frame
 
-    if self.ICBM.sendButton == SendButtonState.none or not gra_frame_free or not CS.out.cruiseState.enabled:
-      return can_sends
-    if any(CS.gra_stock_values[b.can_msg] in b.values for b in self.gra_buttons):
-      return can_sends
+    stock_button = CC.cruiseControl.cancel or CC.cruiseControl.resume
+    if gra_send_ready or stock_button or self.ICBM.sendButton != self.request:
+      self.frames_left = 0
 
-    if (self.frame - self.last_button_frame) * DT_CTRL >= self.tap_period:
-      can_sends.append(create_set_speed_button(packer, bus, CS.gra_stock_values, BUTTON_SIGNALS[self.ICBM.sendButton]))
+    cooldown_done = (self.frame - self.last_button_frame) * DT_CTRL > COOLDOWN_TIME
+    if self.frames_left == 0 and gra_send_ready and not stock_button and self.ICBM.sendButton != SendButtonState.none and cooldown_done:
+      self.request = self.ICBM.sendButton
+      self.button = self.choose_button(CS, self.ICBM.vTarget)
+      self.counter = CS.gra_stock_values["COUNTER"]
+      self.frames_left = BURST_FRAMES
+
+    if self.frames_left > 0:
+      gra_stock_values = CS.gra_stock_values.copy()
+      gra_stock_values["COUNTER"] = self.counter
+      can_sends.append(self.can_ext.create_acc_button_press(packer, CAN, gra_stock_values, self.button_signals[self.button]))
+      self.counter += 1
+      self.frames_left -= 1
       self.last_button_frame = self.frame
 
     return can_sends
