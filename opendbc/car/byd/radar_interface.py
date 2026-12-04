@@ -102,7 +102,16 @@ class RadarInterface(RadarInterfaceBase):
     if self.rcp is None or self.CP.radarUnavailable:
       return super().update(None)
     if not self.radar_tracks:
-      return None
+      # Never starve radarTracks: card only publishes radarTracks when this
+      # returns a RadarData, and stock radard (still running at default
+      # EnableRadarTracks) requires radarTracks as a hard SubMaster input —
+      # returning None here made radarState publish valid=False and cascaded
+      # into a spurious "进程间通信问题" via plannerd/dmonitoringd/selfdrived.
+      # Reachable when the param is toggled off at runtime (rcp was created at
+      # boot) or via EnableExtRadar (gm parser is created unconditionally);
+      # fall back to the empty-but-valid radarless path like every other
+      # radar-off brand instead. Mirrors the hyundai fix (0484201af).
+      return super().update(None)
 
     updated = self.rcp.update(can_strings)
     self.updated_tracks.update(updated)
