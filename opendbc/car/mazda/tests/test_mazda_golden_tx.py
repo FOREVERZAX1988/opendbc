@@ -277,7 +277,8 @@ G46L_FW = sorted(G46L_RADAR_FW)[0].ljust(24, b'\x00')
 
 # what the car sends, with each message's period in 100 Hz frames
 PT_PERIODS = {"ENGINE_DATA": 1, "PEDALS": 1, "STEER_TORQUE": 1, "WHEEL_SPEEDS": 2, "STEER": 2, "STEER_RATE": 2,
-              "CRZ_EVENTS": 2, "GEAR": 5, "EPB": 5, "BLINK_INFO": 10, "BSM": 10, "SEATBELT": 10, "DOORS": 10, "CRZ_BTNS": 10}
+              "CRZ_EVENTS": 2, "GEAR": 5, "EPB": 5, "BLINK_INFO": 10, "BSM": 10, "SEATBELT": 10, "DOORS": 10, "CRZ_BTNS": 10,
+              "CLUSTER_DISPLAY": 10}
 RADAR_PERIODS = {"CRZ_CTRL": 2, "CRZ_INFO": 2}
 CAM_PERIODS = {"CAM_LKAS": 2, "CAM_EMPTY": 10, "CAM_PEDESTRIAN": 10, "CAM_SETTINGS": 20, "CAM_TRAFFIC_SIGNS": 20}
 CAM_LANEINFO_PERIOD = 50
@@ -321,6 +322,7 @@ class SimCar:
       "GEAR": {"GEAR": s["gear"]},
       "EPB": {"HOLD_STATE": 3 if s["hold"] else 2},
       "BLINK_INFO": {}, "BSM": {}, "DOORS": {},
+      "CLUSTER_DISPLAY": {"HUD_TYPE": 2},
       "SEATBELT": {"DRIVER_SEATBELT": 1},
       "CRZ_BTNS": {"CTR": self.btn_counter, **IDLE_BUTTONS, **BUTTONS[s["button"]]},
       "CRZ_CTRL": {"CRZ_AVAILABLE": s["armed"] or s["active"], "CRZ_ACTIVE": s["active"]},

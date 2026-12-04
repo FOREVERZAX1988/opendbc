@@ -162,7 +162,7 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     icbm_suppress = (CC.cruiseControl.cancel or CC.cruiseControl.resume or CS.cancel_button == 1 or
                      self.mrcc_undo_pending or CS.tja_button == 1)
     if not icbm_suppress:
-      can_sends.extend(IntelligentCruiseButtonManagementInterface.update(self, CC_SP, CS, self.packer, self.frame, self.last_button_frame))
+      can_sends.extend(IntelligentCruiseButtonManagementInterface.update_icbm(self, CC_SP, CS, self.packer, self.frame, self.last_button_frame))
 
     new_actuators = CC.actuators.as_builder()
     new_actuators.torque = apply_torque / self.params.STEER_MAX
@@ -183,13 +183,14 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
   def update_hud(self, CC, CC_SP, CS):
     """The alert frame at 2 Hz, mirroring the camera's own HUD state.
 
-    The hands-on-wheel warning is the steerRequired alert above the LKAS speed floor, as
-    DashSteerWarning lets it through. The MADS white wheel rides the same frame.
+    The hands-on-wheel warning is the steerRequired alert above the LKAS speed floor on a car
+    with the head-up display, as DashSteerWarning lets it through. The MADS white wheel rides
+    the same frame.
     """
     visual_alert = CC.hudControl.visualAlert
     steer_required = visual_alert == VisualAlert.steerRequired
     # TODO: find a way to silence audible warnings so we can add more hud alerts
-    steer_required = steer_required and CS.lkas_allowed_speed
+    steer_required = steer_required and CS.lkas_allowed_speed and CS.hud_fitted
     steer_required = self.dash_steer_warning.update(self.frame, steer_required, CC.latActive, CC.enabled,
                                                     CS.out.brakePressed)
     white = self.update_white_hud(CC, CC_SP, CS, self.radar_session.handback_active)
@@ -272,7 +273,8 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
                                                      brake_pressed=CS.out.brakePressed,
                                                      stopping=sm.stop_bits, resume_unlatching=sm.resume_unlatching))
         can_sends.append(mazdacan.create_crz_ctrl(self.packer, bus, long_engaged, acc_available, gap, acc_active_2,
-                                                  lead_distance=lead_distance, hbc_request=CS.hbc_request))
+                                                  lead_distance=lead_distance, hbc_request=CS.hbc_request,
+                                                  hands_off=self.dash_warning_on_bus))
       self.long_counter += 1
 
     return can_sends

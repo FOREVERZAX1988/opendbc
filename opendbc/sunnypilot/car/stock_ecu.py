@@ -9,7 +9,8 @@ The stock ECU transition contract.
 A brand that silences a stock ECU for openpilot longitudinal (Mazda's radar) reports where
 that ownership stands through one state, so card and the UI never read brand state. The
 controller exposes it as `stock_ecu_state`; a controller without the attribute silences
-nothing (NOT_NEEDED).
+nothing (NOT_NEEDED). The one exception is TAKEOVER_BRANDS: before the car's first report
+there is no state to read.
 
 The state is the driver's view: what, if anything, they have to do. Ownership details (which
 prerequisite, which UDS reply) go to carlog. READY is the vehicle's own guard on the silence
@@ -33,3 +34,11 @@ class StockEcuState(StrEnum):
 
 # States in which a SET/RES press engages as on a stock car: nothing to explain to the driver.
 ENGAGES_NORMALLY = frozenset({StockEcuState.NOT_NEEDED, StockEcuState.READY, StockEcuState.RESTORED})
+
+# States in which nothing stock stands between openpilot longitudinal and the car. In any other
+# the car is a lateral-only one to the driver: no following distance to show or change.
+OWNED = frozenset({StockEcuState.NOT_NEEDED, StockEcuState.READY})
+
+# Brands whose openpilot longitudinal starts every drive with a takeover: before the car's first
+# report (offroad, the first seconds onroad) the state is known to be not yet owned.
+TAKEOVER_BRANDS = frozenset({"mazda"})

@@ -144,7 +144,8 @@ class MebLongStateMachine:
     # transition to inactive accel and jerks as soon as we enter ESP standstill
     requesting_hold = acc_hold_type == self.acc_hold_type_vals['HALTEN']
     held = requesting_hold and CS.esp_hold_confirmation
-    if not CC.enabled or held:
+    # no request while the stock AEB brakes, the safety blocks one
+    if not CC.enabled or held or CS.out.stockAeb:
       accel = self.CCP.ACCEL_INACTIVE
 
     # hold requested but the car hasn't reached standstill yet

@@ -205,6 +205,7 @@
 |Hyundai|Kona Electric (with HDA II, Korea only) 2023|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Kona Electric Non-SCC 2019|No Smart Cruise Control (Non-SCC)|[Community](community)|
 |Hyundai|Kona Hybrid 2020|Smart Cruise Control (SCC)|[Upstream](#upstream)|
+|Hyundai|Kona Hybrid (without HDA II) 2024-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Kona Non-SCC 2019|No Smart Cruise Control (Non-SCC)|[Community](community)|
 |Hyundai|Nexo 2021|All|[Upstream](#upstream)|
 |Hyundai|Palisade 2020-22|All|[Upstream](#upstream)|
@@ -223,10 +224,11 @@
 |Hyundai|Tucson 2021|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Tucson 2022|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Tucson 2023-24|All|[Upstream](#upstream)|
+|Hyundai|Tucson (without HDA II) 2025-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Tucson Diesel 2019|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Tucson Hybrid 2022-24|All|[Upstream](#upstream)|
 |Hyundai|Tucson Hybrid (without HDA II) 2025-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
-|Hyundai|Tucson Plug-in Hybrid 2024|All|[Upstream](#upstream)|
+|Hyundai|Tucson Plug-in Hybrid 2023-24|All|[Upstream](#upstream)|
 |Hyundai|Veloster 2019-20|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Venue Non-SCC 2021|No Smart Cruise Control (Non-SCC)|[Community](community)|
 |Jeep|Cherokee 2019-23|Adaptive Cruise Control (ACC)|[Dashcam mode](#dashcam)|
@@ -246,6 +248,7 @@
 |Kia|Forte Non-SCC 2019|No Smart Cruise Control (Non-SCC)|[Community](community)|
 |Kia|Forte Non-SCC 2021|No Smart Cruise Control (Non-SCC)|[Dashcam mode](#dashcam)|
 |Kia|K5 2021-24|Smart Cruise Control (SCC)|[Upstream](#upstream)|
+|Kia|K5 (without HDA II) 2025-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|K5 Hybrid 2020-22|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|K7 2017|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|K8 Hybrid (with HDA II) 2023|Highway Driving Assist II|[Upstream](#upstream)|
@@ -273,6 +276,8 @@
 |Kia|Sorento 2018|Advanced Smart Cruise Control & LKAS|[Upstream](#upstream)|
 |Kia|Sorento 2019|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|Sorento 2021-23|Smart Cruise Control (SCC)|[Upstream](#upstream)|
+|Kia|Sorento (without HDA II) 2024-25|Smart Cruise Control (SCC)|[Upstream](#upstream)|
+|Kia|Sorento (without HDA II, Middle East only) 2024|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|Sorento Hybrid 2021-23|All|[Upstream](#upstream)|
 |Kia|Sorento Plug-in Hybrid 2022-23|All|[Upstream](#upstream)|
 |Kia|Sportage 2023-24|Smart Cruise Control (SCC)|[Upstream](#upstream)|
