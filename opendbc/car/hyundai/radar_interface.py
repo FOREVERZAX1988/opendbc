@@ -263,7 +263,10 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
     self.corner_objects_available = (self.rcp_corner_objects is not None
                                      or self.rcp_corner_objects_180 is not None)
 
-    if self.rcp is None:
+    # initialize_radar_ext must also run for ESCC cars: with the stock parser now
+    # always created, rcp is no longer None on ESCC platforms, but their ext layer
+    # still needs the trigger_msg wiring (behavior parity with pre-2026-11 builds).
+    if self.rcp is None or self.ESCC.enabled:
       self.initialize_radar_ext(self.trigger_msg)
 
   def update(self, can_strings):
