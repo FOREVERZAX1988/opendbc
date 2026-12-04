@@ -38,6 +38,11 @@
 #define SAFETY_BYD 35U
 #define SAFETY_MG 38U
 
+// fork: alternative-experience flags (from cereal.car.CarParams.AlternativeExperience).
+// Upstream 20.7 dropped the C-side defines; toyota.h's SP auto-brake-hold gate and the
+// panda firmware build still reference this one. Must match ALTERNATIVE_EXPERIENCE.ALLOW_AEB.
+#define ALT_EXP_ALLOW_AEB 16
+
 // Safety modes available only in debug builds
 #ifdef ALLOW_DEBUG
 #define SAFETY_VOLKSWAGEN_PQ 21U
