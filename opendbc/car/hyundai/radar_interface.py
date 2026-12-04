@@ -271,7 +271,13 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
 
   def update(self, can_strings):
     if self.radar_off_can and not self.corner_objects_available:
-      return super().update(None)
+      # 2026-12 upstream base now feeds can_strings to rcp when set; the old base
+      # published empty RadarData at 20 Hz unconditionally. Keep that behavior:
+      # delegate to the base only when there is no parser to poison with None.
+      if self.rcp is None:
+        return super().update(None)
+      self.frame += 1
+      return structs.RadarData() if self.frame % 5 == 0 else None
 
     if self.rcp is not None:
       vls = self.rcp.update(can_strings)
@@ -315,7 +321,8 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
       ret.errors.canError = True
 
     if self.use_radar_interface_ext:
-      return self.update_ext(ret)
+      # 2026-12 upstream contract: update_ext receives the rcp explicitly.
+      return self.update_ext(self.rcp, ret)
 
     if self.radar_group3:
       return self._update_group3(ret, updated_messages)
