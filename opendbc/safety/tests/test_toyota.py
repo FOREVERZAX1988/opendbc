@@ -37,7 +37,21 @@ class TestToyotaSafetyBase(common.CarSafetyTest, common.LongitudinalAccelSafetyT
 
   SAFETY_PARAM_SP: int = 0
 
+  # Upstream common.py resets the SP param from _safety_param_sp in setUp and
+  # _reset_safety_hooks. Keep the fork's SP flags there too, otherwise the
+  # generic RX tests silently clear UNSUPPORTED_DSU / GAS_INTERCEPTOR.
+  RX_QUALITY_FLAGS = {
+    "WHEEL_SPEEDS": {
+      "WHEEL_SPEED_FR_FAULT": (0,),
+      "WHEEL_SPEED_FL_FAULT": (0,),
+      "WHEEL_SPEED_RR_FAULT": (0,),
+      "WHEEL_SPEED_RL_FAULT": (0,),
+    },
+    "STEER_TORQUE_SENSOR": {"STEER_ANGLE_INITIALIZING": (0,)},
+  }
+
   def setUp(self):
+    self._safety_param_sp = self.SAFETY_PARAM_SP
     libsafety_py.libsafety.set_current_safety_param_sp(self.SAFETY_PARAM_SP)
     super().setUp()
 
@@ -190,6 +204,8 @@ class TestToyotaSafetyGasInterceptorBase(GasInterceptorSafetyTest, TestToyotaSaf
   def setUp(self):
     super().setUp()
     self.safety = libsafety_py.libsafety
+    # _reset_safety_hooks() restores _safety_param_sp; keep the interceptor flag there too
+    self._safety_param_sp = self.SAFETY_PARAM_SP | ToyotaSafetyFlagsSP.GAS_INTERCEPTOR
     self.safety.set_current_safety_param_sp(self.SAFETY_PARAM_SP | ToyotaSafetyFlagsSP.GAS_INTERCEPTOR)
     self.safety.set_safety_hooks(CarParams.SafetyModel.toyota, self.safety.get_current_safety_param())
     self.safety.init_tests()

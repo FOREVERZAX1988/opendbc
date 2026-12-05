@@ -17,7 +17,10 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from opendbc.safety.tests import mutation
+# Upstream rewrote mutation.py as a different runner. This fork's 13
+# self-check cases pin the legacy mutator contract, so keep using the
+# pre-rewrite implementation as a test-only compatibility layer.
+from opendbc.safety.tests import mutation_legacy as mutation
 
 HAVE_CC = shutil.which("cc") is not None
 

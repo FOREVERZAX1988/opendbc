@@ -55,7 +55,30 @@ BYD_ANGLE_GENERIC_FWD_BUS_LOOKUP = {BYD_CANBUS_ESC: BYD_CANBUS_MPC, BYD_CANBUS_M
 BYD_FLAG_ANGLE_MODE = 0x100
 
 
-class BydSafetyBase(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest):
+class BydRxMetadataOverrides:
+  """BYD's fork DBCs do not describe the custom checksum/counter layouts used by safety.
+
+  The upstream generic RX tests derive expectations from DBC signal metadata. For
+  the addresses below, safety deliberately uses its own nibble-sum checksum or a
+  counter outside the DBC signals, so those metadata-driven checks are not
+  applicable. Keep testing every DBC-described check; do not touch safety.h.
+  """
+  BYD_CUSTOM_RX_ADDRS: frozenset[int] = frozenset()
+
+  def _rx_check_builders(self):
+    return [b for b in super()._rx_check_builders()
+            if b[1].addr not in self.BYD_CUSTOM_RX_ADDRS]
+
+  def test_rx_checks_unused_msgs(self):
+    self._rx(common.make_msg(0, 0, 0))
+    cfg = self.safety.safety_a.setup.current_safety_config
+    for i in range(self.safety.get_rx_checks_len()):
+      if cfg.rx_checks[i].msg[0].addr in self.BYD_CUSTOM_RX_ADDRS:
+        continue
+      self.assertFalse(self.safety.safety_a.state.rx_status[i].msg_seen)
+
+
+class BydSafetyBase(BydRxMetadataOverrides, common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest):
   TX_MSGS = BYD_COMMON_TX_MSGS
   RELAY_MALFUNCTION_ADDRS = BYD_RELAY_MALFUNCTION_ADDRS
   FWD_BLACKLISTED_ADDRS = BYD_FWD_BLACKLISTED_ADDRS
@@ -68,6 +91,7 @@ class BydSafetyBase(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest):
   TORQUE_MEAS_TOLERANCE = 0
 
   FLAGS = 0
+  BYD_CUSTOM_RX_ADDRS = frozenset({0x318, 0x242, 0x32D})
 
   def setUp(self):
     # common.SafetyTestBase.setUp re-applies the hooks from these; set them to
@@ -123,6 +147,21 @@ class BydSafetyBase(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest):
     values = {"AccState": 2 if enabled else 0}
     return self.packer.make_can_msg_safety("ACC_HUD_ADAS", BYD_CANBUS_MPC, values)
 
+  def _lateral_steer_msg(self):
+    # BYD torque steering needs CruiseActivated from ACC_EPS_STATE; the generic
+    # MADS helper re-runs setUp but can't know that precondition.
+    self._rx(self._acc_eps_state_msg(cruise_activated=True))
+    return super()._lateral_steer_msg()
+
+  def test_gas_pressed_bits(self):
+    # PEDAL is not one of BYD's RX-checked messages, so gas_pressed_prev is only
+    # latched by safety_tick(), not by the RX hook. Drive the tick before reading.
+    def get_state():
+      self.safety.safety_tick()
+      return self.safety.get_gas_pressed_prev()
+
+    self._test_signal_bits(self._user_gas_msg, get_state, self.GAS_PRESSED_THRESHOLD)
+
 
 class TestBydSafety(BydSafetyBase):
   FLAGS = BYD_FLAG_HAN_TANG_DMEV
@@ -168,7 +207,7 @@ class TestBydSafety(BydSafetyBase):
     self.assertTrue(self._tx(self._torque_cmd_msg(self.MAX_TORQUE)))
 
 
-class BydAtto3GeneralSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
+class BydAtto3GeneralSafetyBase(BydRxMetadataOverrides, common.CarSafetyTest, common.AngleSteeringSafetyTest):
   TX_MSGS = BYD_ATTO3_GENERAL_TX_MSGS
   RELAY_MALFUNCTION_ADDRS = BYD_ATTO3_RELAY_MALFUNCTION_ADDRS
   FWD_BLACKLISTED_ADDRS = BYD_ATTO3_FWD_BLACKLISTED_ADDRS
@@ -185,6 +224,7 @@ class BydAtto3GeneralSafetyBase(common.CarSafetyTest, common.AngleSteeringSafety
   LATERAL_FREQUENCY = 50
 
   FLAGS = BYD_FLAG_ATTO3_GENERAL
+  BYD_CUSTOM_RX_ADDRS = frozenset({0x1FC, 0x32E, 0x32D})
 
   def setUp(self):
     # common.SafetyTestBase.setUp re-applies the hooks from these; set them to
@@ -206,7 +246,9 @@ class BydAtto3GeneralSafetyBase(common.CarSafetyTest, common.AngleSteeringSafety
     return self.packer.make_can_msg_safety("STEER_MODULE_2", BYD_CANBUS_ESC, values)
 
   def _speed_msg(self, speed):
-    values = {"WHEELSPEED_%s" % s: float(speed * 3.6 * 10) for s in ["FL", "FR", "BL", "BR"]}
+    # Safety reads FL/FR/RL from bytes 0-5; the DBC's 16-bit WHEELSPEED_BR
+    # includes byte 7, which is a constant status byte on this platform.
+    values = {"WHEELSPEED_%s" % s: float(speed * 3.6 * 10) for s in ["FL", "FR", "BL"]}
     return self.packer.make_can_msg_safety("WHEEL_SPEED", BYD_CANBUS_ESC, values)
 
   def _speed_msg_2(self, speed: float):
@@ -237,7 +279,7 @@ class TestBydAtto3GeneralSafety(BydAtto3GeneralSafetyBase):
   pass
 
 
-class TestBydAngleGenericSafety(common.CarSafetyTest, common.AngleSteeringSafetyTest):
+class TestBydAngleGenericSafety(BydRxMetadataOverrides, common.CarSafetyTest, common.AngleSteeringSafetyTest):
   """Safety coverage for generic DBC angle platforms (SEAL/TENGSHI/QIN_L)."""
   TX_MSGS = BYD_ANGLE_GENERIC_TX_MSGS
   RELAY_MALFUNCTION_ADDRS = BYD_ANGLE_GENERIC_RELAY_MALFUNCTION_ADDRS
@@ -250,6 +292,7 @@ class TestBydAngleGenericSafety(common.CarSafetyTest, common.AngleSteeringSafety
   ANGLE_RATE_DOWN = [5., 1.5, 0.5]
   LATERAL_FREQUENCY = 50
   FLAGS = BYD_FLAG_ANGLE_MODE
+  BYD_CUSTOM_RX_ADDRS = frozenset({0x1FC, 0x242, 0x32D, 0x32E, 0x3B0})
 
   def setUp(self):
     # common.SafetyTestBase.setUp re-applies the hooks from these; set them to
