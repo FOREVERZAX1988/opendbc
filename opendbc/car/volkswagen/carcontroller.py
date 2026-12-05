@@ -362,6 +362,10 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
           acc_control = mebcan.get_acc_control(CS.out, CC, long_override)
           acc_hold_type = mebcan.get_acc_hold_type(CS.out, CC, starting, stopping,
                                                    CS.esp_hold_confirmation, long_override, long_override_begin, long_disabling)
+          # no request while the stock AEB brakes, the safety blocks one (port of upstream
+          # MebLongStateMachine.update guard into fork's stateless MEB path)
+          if getattr(CS.out, "stockAeb", False):
+            accel = self.CCP.ACCEL_INACTIVE
           can_sends.extend(mebcan.create_acc_accel_control(self.packer_pt, self.CAN.pt, self.CCP, CS.acc_type, CC.enabled,
                                                            accel, acc_control, acc_hold_type, stopping, starting, CS.esp_hold_confirmation,
                                                            CS.out.vEgoRaw * CV.MS_TO_KPH, long_override, CS.travel_assist_available))

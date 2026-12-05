@@ -71,14 +71,18 @@ static void volkswagen_mlb_rx_hook(const CANPacket_t *msg) {
       // In openpilot longitudinal mode LS_01 owns ACC main and SET/RESUME engagement state.
       safety.acc_main_on = GET_BIT(msg, 12U);  // LS_Hauptschalter
       if (!safety.acc_main_on) {
-        safety.controls_allowed = false;
+        exit_controls();
       }
 
       // Enter controls on the rising edge of SET or RESUME, with the main switch on.
       bool set_button = GET_BIT(msg, 16U);     // LS_Tip_Setzen
       bool resume_button = GET_BIT(msg, 19U);  // LS_Tip_Wiederaufnahme
       if ((set_button && !safety.volkswagen_set_button_prev) || (resume_button && !safety.volkswagen_resume_button_prev)) {
-        safety.controls_allowed = safety.acc_main_on;
+        if (safety.acc_main_on) {
+          enter_controls();
+        } else {
+          exit_controls();
+        }
       }
       safety.volkswagen_set_button_prev = set_button;
       safety.volkswagen_resume_button_prev = resume_button;
@@ -87,7 +91,7 @@ static void volkswagen_mlb_rx_hook(const CANPacket_t *msg) {
     // Always exit controls on rising edge of Cancel
     // Signal: LS_01.LS_Abbrechen
     if (GET_BIT(msg, 13U)) {
-      safety.controls_allowed = false;
+      exit_controls();
     }
     safety.acc_main_on = GET_BIT(msg, 12U);  // LS_Hauptschalter
   }
