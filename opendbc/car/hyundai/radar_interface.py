@@ -74,15 +74,21 @@ def get_corner_object_180_can_parser(CP, enabled):
   return CANParser(CORNER_OBJECT_180_DBC, messages, CAN.ACAN)
 
 
-def get_radar_can_parser(CP, radar_tracks, msg_start_addr, msg_count, required_msg_count):
+def get_radar_can_parser(CP, msg_start_addr, msg_count, required_msg_count):
   """CAN parser for the radar track messages.
 
   CAN-FD cars read the grouped DBC (``hyundai_canfd_radar_generated``), which carries the
   group-1/2/3 layouts; the Mando path reads the car's own radar DBC. Ported from cp.
-  """
-  if not radar_tracks:
-    return None
 
+  Stock track decoding is unconditional (upstream parity): radard — the default radar
+  path, run whenever the carrot dPath stack is off — requires radarTracks as a hard
+  SubMaster input, and card publishes radarTracks only when RI.update() returns tracks.
+  Gating this parser on EnableRadarTracks (the carrot-only param) left every Hyundai
+  with an on-CAN radar publishing no radarTracks at default params, invalidating
+  radarState -> longitudinalPlan/driverAssistance -> driverMonitoringState and raising
+  the "进程间通信问题" cascade (2026-12 HYUNDAI_SANTA_FE route). EnableRadarTracks
+  keeps gating only the carrot corner-object decoders in __init__.
+  """
   if CP.flags & HyundaiFlags.CANFD:
     CAN = CanBus(CP)
     messages = [(f"RADAR_TRACK_{addr:x}", 20) for addr in range(msg_start_addr, msg_start_addr + msg_count)]
@@ -231,12 +237,13 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
     self.trigger_msg = self.radar_start_addr + self.radar_required_msg_count - 1
 
     self.radar_off_can = CP.radarUnavailable
-    # EnableRadarTracks gates whether raw tracks are decoded at all. Read through Params
+    # EnableRadarTracks gates only the carrot corner-object decoders below — NOT the
+    # stock track parser (see get_radar_can_parser docstring). Read through Params
     # rather than CP so it can be toggled without a re-fingerprint; >= 1 matches cp.
     # lazy import: openpilot.common.params needs libparams_c.so at import time
     from openpilot.common.params import Params
     self.radar_tracks = Params().get_int("EnableRadarTracks") >= 1
-    self.rcp = get_radar_can_parser(CP, self.radar_tracks, self.radar_start_addr,
+    self.rcp = get_radar_can_parser(CP, self.radar_start_addr,
                                     self.radar_msg_count, self.radar_required_msg_count)
     self.group3_track_ids = Group3TrackIds()
 
@@ -256,12 +263,21 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
     self.corner_objects_available = (self.rcp_corner_objects is not None
                                      or self.rcp_corner_objects_180 is not None)
 
-    if self.rcp is None:
+    # initialize_radar_ext must also run for ESCC cars: with the stock parser now
+    # always created, rcp is no longer None on ESCC platforms, but their ext layer
+    # still needs the trigger_msg wiring (behavior parity with pre-2026-11 builds).
+    if self.rcp is None or self.ESCC.enabled:
       self.initialize_radar_ext(self.trigger_msg)
 
   def update(self, can_strings):
     if self.radar_off_can and not self.corner_objects_available:
-      return super().update(None)
+      # 2026-12 upstream base now feeds can_strings to rcp when set; the old base
+      # published empty RadarData at 20 Hz unconditionally. Keep that behavior:
+      # delegate to the base only when there is no parser to poison with None.
+      if self.rcp is None:
+        return super().update(None)
+      self.frame += 1
+      return structs.RadarData() if self.frame % 5 == 0 else None
 
     if self.rcp is not None:
       vls = self.rcp.update(can_strings)
@@ -305,7 +321,8 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
       ret.errors.canError = True
 
     if self.use_radar_interface_ext:
-      return self.update_ext(ret)
+      # 2026-12 upstream contract: update_ext receives the rcp explicitly.
+      return self.update_ext(self.rcp, ret)
 
     if self.radar_group3:
       return self._update_group3(ret, updated_messages)

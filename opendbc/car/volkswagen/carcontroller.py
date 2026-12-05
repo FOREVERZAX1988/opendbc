@@ -8,6 +8,8 @@ from opendbc.car.volkswagen import mebcan, mlbcan, mqbcan, pqcan
 from opendbc.car.volkswagen.values import CanBus, CarControllerParams, VolkswagenFlags
 from opendbc.sunnypilot.car.volkswagen.stop_and_go import SnGCarController, StartupGapSyncCarController
 from opendbc.sunnypilot.car.volkswagen import macan_calib as _macan_calib
+from opendbc.sunnypilot.car.volkswagen.icbm import IntelligentCruiseButtonManagementInterface
+from opendbc.sunnypilot.car.volkswagen.icbm_meb import MebIntelligentCruiseButtonManagement
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 LongCtrlState = structs.CarControl.Actuators.LongControlState
@@ -55,10 +57,12 @@ class HCAMitigation:
     return torque
 
 
-class CarController(CarControllerBase, SnGCarController):
+class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButtonManagementInterface):
   def __init__(self, dbc_names, CP, CP_SP):
     super().__init__(dbc_names, CP, CP_SP)
     SnGCarController.__init__(self, CP, CP_SP)
+    IntelligentCruiseButtonManagementInterface.__init__(self, CP, CP_SP)
+    self.icbm_meb = MebIntelligentCruiseButtonManagement(CP, CP_SP) if CP.flags & VolkswagenFlags.MEB else None
     self.CCP = CarControllerParams(CP)
     self.CAN = CanBus(CP)
     self.packer_pt = CANPacker(dbc_names[Bus.pt])
@@ -857,6 +861,13 @@ class CarController(CarControllerBase, SnGCarController):
               distance_increase=(int(CS.gra_stock_values.get("LS_Verstellung_Zeitluecke", 0)) == 2),
               distance_decrease=(int(CS.gra_stock_values.get("LS_Verstellung_Zeitluecke", 0)) == 1)))
         self.dist_key_last = int(CS.gra_stock_values.get("LS_Verstellung_Zeitluecke", 0) or 0)
+
+    # Intelligent Cruise Button Management: MEB taps +/- on its own; sunnypilot's covers the rest
+    if self.icbm_meb is not None:
+      gra_frame_free = gra_send_ready and not (CC.cruiseControl.cancel or CC.cruiseControl.resume)
+      can_sends.extend(self.icbm_meb.update_icbm(CC_SP, CS, self.packer_pt, self.frame, self.CAN.ext, gra_frame_free))
+    else:
+      can_sends.extend(IntelligentCruiseButtonManagementInterface.update_icbm(self, CS, CC, CC_SP, self.packer_pt, self.CAN.ext, self.frame, gra_send_ready))
 
     new_actuators = actuators.as_builder()
     new_actuators.torque = self.apply_torque_last / self.CCP.STEER_MAX

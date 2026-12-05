@@ -3,6 +3,7 @@ import unittest
 
 from opendbc.car.structs import CarParams
 from opendbc.car.subaru.values import SubaruSafetyFlags
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruSafetyFlagsSP
 import opendbc.safety.tests.common as common
 class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest):
   SAFETY_MODEL = CarParams.SafetyModel.subaruPreglobal
@@ -20,10 +21,6 @@ class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteerin
 
   DRIVER_TORQUE_ALLOWANCE = 75
   DRIVER_TORQUE_FACTOR = 10
-
-  def _set_prev_torque(self, t):
-    self.safety.set_desired_torque_last(t)
-    self.safety.set_rt_torque_last(t)
 
   def _torque_driver_msg(self, torque):
     values = {"Steer_Torque_Sensor": torque}
@@ -53,5 +50,22 @@ class TestSubaruPreglobalReversedDriverTorqueSafety(TestSubaruPreglobalSafety):
   SAFETY_PARAM = SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE
 
   DBC = "subaru_outback_2019_generated"
+
+
+class TestSubaruPreglobalStopAndGoSafety(TestSubaruPreglobalSafety):
+  _safety_param_sp = SubaruSafetyFlagsSP.STOP_AND_GO
+
+  TX_MSGS = TestSubaruPreglobalSafety.TX_MSGS + [[0x140, 2], [0xD1, 2]]
+
+  def test_stop_and_go_msgs_need_the_flag(self):
+    msgs = [common.make_msg(2, 0x140, 8), common.make_msg(2, 0xD1, 4)]
+    for msg in msgs:
+      self.assertTrue(self._tx(msg))
+    self.safety.set_current_safety_param_sp(0)
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+    for msg in msgs:
+      self.assertFalse(self._tx(msg))
+
+
 if __name__ == "__main__":
   unittest.main()

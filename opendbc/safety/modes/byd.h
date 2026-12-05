@@ -413,6 +413,13 @@ static bool byd_tx_hook(const CANPacket_t *to_send) {
     }
   }
 
+  // NOTE: upstream (SP 2026-12) added a PCM_BUTTONS (0x3B0) tx rule blocking
+  // SET/RES/LKAS and requiring stock cruise for cancel. That bit layout is
+  // written for their byd dbc (SET=bit3, cancel=bit19); our per-platform byd
+  // dbcs differ (e.g. byd_han_dmev_2020: AccUpDown_Cmd=bits4-5, AccCancel=bit6,
+  // toggle=bit8), so adopting it verbatim would misread AccCancel as LKAS_ON
+  // and block legitimate cancels. Revisit only with per-platform bit maps.
+
   return tx;
 }
 

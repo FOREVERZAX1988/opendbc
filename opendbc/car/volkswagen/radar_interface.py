@@ -35,9 +35,9 @@ class RadarInterface(RadarInterfaceBase):
 
     # With the MEB gateway harness, we do not have access to the raw points from the radar.
     # However, the camera publishes decent, albeit filtered, tracks. Two for each lane; left, center, and right.
-    self.rcp: CANParser | None = None
     if CP.flags & VolkswagenFlags.MEB and not self.CP.radarUnavailable:
       self.rcp = CANParser(DBC[CP.carFingerprint][Bus.radar], [("MEB_Distance_01", 25)], CanBus(CP).cam)
+      self.trigger_msg = self.rcp.dbc.name_to_msg["MEB_Distance_01"].address
 
     # Macan (MLB, 非 MEB)：原厂 ACC 模块在 bus2 上报汇总雷达信号（ACC_02.Abstandsindex 距离 + ACC_04 前车速度）。
     # 雷达点数据不暴露在 CAN 上（ACC 模块内部消化），这里把汇总信号合成为单个标准雷达点，
@@ -62,7 +62,7 @@ class RadarInterface(RadarInterfaceBase):
     if len(self.rcp.vl_all["MEB_Distance_01"]["Distance_Status"]) == 0:
       return None
 
-    return self._update()
+    return self._update(self.rcp, self.updated_messages)
 
   def _update_macan(self, can_strings):
     """Macan: bus2 ACC_02.Abstandsindex + ACC_04 前车速度 -> 合成单雷达点。
@@ -108,14 +108,14 @@ class RadarInterface(RadarInterfaceBase):
     ret.points = [point]
     return ret
 
-  def _update(self):
+  def _update(self, rcp, updated_messages):
     ret = structs.RadarData()
 
-    if not self.rcp.can_valid:
+    if not rcp.can_valid:
       ret.errors.canError = True
       return ret
 
-    msg = self.rcp.vl["MEB_Distance_01"]
+    msg = rcp.vl["MEB_Distance_01"]
 
     # Can be 3 when radar sensor is obstructed
     if msg["Distance_Status"] != 0:

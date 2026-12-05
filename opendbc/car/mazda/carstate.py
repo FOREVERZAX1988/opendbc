@@ -43,6 +43,9 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     self.crz_btns_counter = 0
     self.acc_active_last = False
     self.lkas_allowed_speed = False
+    # The cluster reports a head-up display (Active Driving Display): where the car's own
+    # hands-on-wheel text is drawn. A cluster without one only chimes.
+    self.hud_fitted = False
     self.lkas_blocked = False
     self.lkas_effective = 0
     self.lkas_track_state = False
@@ -196,6 +199,7 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     can_gear = int(cp.vl["GEAR"]["GEAR"])
     ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(can_gear, None))
     self.body_hold = body_holds(cp.vl)
+    self.hud_fitted = cp.vl["CLUSTER_DISPLAY"]["HUD_TYPE"] != 0
 
     ret.genericToggle = bool(cp.vl["BLINK_INFO"]["HIGH_BEAMS"])
     ret.leftBlindspot = cp.vl["BSM"]["LEFT_BS_STATUS"] != 0
@@ -413,7 +417,7 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       *self.main_on_lkas_events(ret, btns),
     ]
 
-    CarStateExt.update(self, ret, ret_sp, can_parsers)
+    CarStateExt.update_ext(self, ret, ret_sp, can_parsers)
 
     return ret, ret_sp
 
@@ -424,6 +428,8 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       ("EPB", float("nan")),
       # Only cars with the navigation SD card send the map speed limit.
       ("NAV_SPEED_LIMIT", float("nan")),
+      # A missing frame reads as no head-up display, so it never gates canValid.
+      ("CLUSTER_DISPLAY", float("nan")),
     ]
     if CP.openpilotLongitudinalControl:
       # Do not require liveness for frames intentionally absent after radar teardown.
