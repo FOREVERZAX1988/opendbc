@@ -46,9 +46,19 @@ def _controller_params(CP):
 def get_tune_scale(CP) -> float:
   """How far the carcontroller's STEER_MAX sits from the one upstream-fitted torque values
   (params.toml, NNLC models, the manual override) are expressed on: a latAccelFactor is
-  multiplied by it and a friction or an NNLC torque divided by it to put the same counts on the
-  wire. The brand's CarControllerParams.TUNE_SCALE, 1.0 when it declares none."""
+  multiplied by it and a friction or an NNLC torque divided by it to put the same torque on the
+  car. The brand's CarControllerParams.TUNE_SCALE, 1.0 when it declares none."""
   return float(getattr(_controller_params_class(CP), 'TUNE_SCALE', 1.0))
+
+
+def get_low_speed_kp_scale(CP):
+  """(speed_bp, scale) on the torque controller's proportional gain, or None. The brand's
+  CarControllerParams.LOW_SPEED_KP_SCALE_LOOKUP: an EPS whose wheel sticks and slips at a crawl
+  behind a slow slew cannot take upstream's low-speed gain without limit-cycling."""
+  lookup = getattr(_controller_params_class(CP), 'LOW_SPEED_KP_SCALE_LOOKUP', None)
+  if lookup is None:
+    return None
+  return [float(x) for x in lookup[0]], [float(x) for x in lookup[1]]
 
 
 def get_steer_rail_schedule(CP):
@@ -66,15 +76,17 @@ def get_steer_rail_schedule(CP):
 
 def get_steer_slew_schedule(CP):
   """Per-frame normalized torque slew the carcontroller allows, by speed:
-  (speed_bp, up, down) with up = STEER_DELTA_UP / STEER_MAX(v) and down = STEER_DELTA_DOWN /
+  (speed_bp, up, down) with up = EPS_SLEW or STEER_DELTA_UP over STEER_MAX(v) and down = STEER_DELTA_DOWN /
   STEER_MAX(v), on STEER_MAX_LOOKUP's breakpoints when the scale is speed-dependent and on a
   single breakpoint otherwise. Lets controlsd's steer-limit classifier tell a command the
   actuator is still walking toward (one slew step behind) from one the driver envelope or
   the EPS rail is holding back. None when the brand's CarControllerParams lacks the
   attributes or cannot be built from CP (the consumer keeps upstream's flag as is)."""
   ccp = _controller_params(CP)
-  delta_up = getattr(ccp, 'STEER_DELTA_UP', None)
-  delta_down = getattr(ccp, 'STEER_DELTA_DOWN', None)
+  # a carcontroller that slews in delivered torque (Mazda) declares that slew as EPS_SLEW
+  eps_slew = getattr(ccp, 'EPS_SLEW', None)
+  delta_up = eps_slew if eps_slew is not None else getattr(ccp, 'STEER_DELTA_UP', None)
+  delta_down = eps_slew if eps_slew is not None else getattr(ccp, 'STEER_DELTA_DOWN', None)
   if delta_up is None or delta_down is None:
     return None
   lookup = getattr(ccp, 'STEER_MAX_LOOKUP', None)
