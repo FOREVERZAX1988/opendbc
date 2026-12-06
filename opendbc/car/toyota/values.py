@@ -102,6 +102,21 @@ class ToyotaFlags(IntFlag):
   # control remains entirely stock on this platform.
   EPS_BYPASS_SECOC = 4096
 
+  # StarPilot platform flags (ported 2026-12-07). These are additive bit values only;
+  # no existing car config references them, so current Toyota behaviour is unchanged.
+  LONG_FILTER = 8192
+  ARS510_RADAR = 16384
+  ARS510_FUSED = 32768
+  ZSS = 65536
+  GAS_INTERCEPTOR = 131072       # exact paired pedal owner
+  RADAR_CAN_FILTER = 262144      # exact radar adapter (4-byte 2FF), distinct from SDSU status
+  DSU_BYPASS = 524288
+  FILTER_BUTTONS = 1048576
+  # NOTE: StarPilot's AUTO_BRAKE_HOLD (4096) and NO_STOP_TIMER_DEPRECATED (256)
+  # are deliberately NOT ported: 4096 is EPS_BYPASS_SECOC (different semantics:
+  # dummy SecOC MAC acceptance) and 256 is NO_STOP_TIMER here. Merging those
+  # requires a safety ruling because the bit meanings differ between forks.
+
   # deprecated flags
   # these cars are speculated to allow stop and go when the DSU is unplugged or disabled with sDSU
   SNG_WITHOUT_DSU_DEPRECATED = 512
