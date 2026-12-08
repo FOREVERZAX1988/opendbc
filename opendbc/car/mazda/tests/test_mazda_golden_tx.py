@@ -35,6 +35,7 @@ import pytest
 from opendbc.can import CANPacker
 from opendbc.car import DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.mazda.tests.eps_sim import EpsModel
 from opendbc.car.mazda.interface import CarInterface
 from opendbc.car.mazda.radar_session import RADAR_UDS_STEP
 from opendbc.car.mazda.tests.conftest import (DBC_NAME, SESSION_DFLT_DAT, SESSION_PROG_DAT, TESTER_PRESENT_DAT, LongCtrlState,
@@ -93,8 +94,8 @@ def _drive_off(i, _):
   return {"v_ego": min(i * 0.03, 3.0)}
 
 
-def _undelivered(i, _):
-  return {"steer_undelivered": i < 20}
+def _startup_hold(i, _):
+  return {"steer_startup_hold": i < 20}
 
 
 def _cancel(i, _):
@@ -133,7 +134,7 @@ SCENARIO = [
   _phase("moving_again", 50, dict(ENGAGED, **LEAD_4, accel=0.45, v_ego=1.5)),
   _phase("gas_override", 60, dict(ENGAGED, **LEAD_30, long_active=False, long_state=LongCtrlState.off, accel=0., gas=True,
                                    v_ego=5.0, torque=0.2)),
-  _phase("steer_undelivered_latch", 40, dict(ENGAGED, **LEAD_30, accel=0.3, v_ego=3.0, torque=0.8), _undelivered),
+  _phase("steer_startup_hold", 40, dict(ENGAGED, **LEAD_30, accel=0.3, v_ego=3.0, torque=0.8), _startup_hold),
   _phase("cancel", 60, dict(DISENGAGED, **SILENCED, available=True, cruise_engaged=True, cancel=True, v_ego=5.0), _cancel),
   _phase("icbm_taps", 40, dict(ENGAGED, **LEAD_30, accel=0.3, v_ego=15.0, send_button=SendButtonState.increase)),
   _phase("handback", 100, dict(DISENGAGED, **SILENCED, available=True, standstill=True, handback=True)),
@@ -247,11 +248,15 @@ def test_scenario_reaches_every_state():
   # the hand-back: default-session requests, never tester present, synthetic frames until the radar is back
   assert SESSION_DFLT_DAT in {d for _, d in uds("handback")} and TESTER_PRESENT_DAT not in {d for _, d in uds("handback")}
   assert 0x21b in tx_addrs("handback")
-  assert max(r["torque_can"] for r in by_phase["engage_steer_ramp"]) > 1000
-  # the 10 m/s command winds down at STEER_DELTA_DOWN a frame, settles on the 620 rail, then walks
-  # to the opposite rail at 10 a frame (190 frames leave room for the 123-frame crossing)
-  assert by_phase["highway_rail"][49]["torque_can"] == 620
-  assert min(r["torque_can"] for r in by_phase["highway_rail"]) == -620
+  # 10 m/s (36 km/h): climbing at the EPS's own slew (9.33 delivered counts a frame at the map's
+  # 1.41 gain) to the request that reaches its 1045-count delivered ceiling
+  ramp = [r["torque_can"] for r in by_phase["engage_steer_ramp"]]
+  assert ramp[1:4] == [7, 14, 21]
+  assert max(ramp) == 1065
+  # the 10 m/s command winds down at STEER_DELTA_DOWN a frame, settles on the request that reaches
+  # the 622-count highway ceiling, then walks to the opposite one
+  assert by_phase["highway_rail"][49]["torque_can"] == 668
+  assert min(r["torque_can"] for r in by_phase["highway_rail"]) == -668
   assert {r["accel"] for r in by_phase["hold_on_the_plan"][-50:]} == {-1.0}
   assert {r["accel"] for r in by_phase["hold_body_latched"][-10:]} == {-0.001}  # raw -1, recorded to 4 decimals
   # a body-latched hold releases in-protocol: the pulse, and no button frame
@@ -259,7 +264,7 @@ def test_scenario_reaches_every_state():
   assert not crz_info_unlatching("never_latched_release_breakaway")
   assert max(r["accel"] for r in by_phase["never_latched_release_breakaway"]) > 0.45
   assert {r["accel"] for r in by_phase["gas_override"]} == {0.}
-  assert by_phase["steer_undelivered_latch"][0]["torque_can"] == 0
+  assert by_phase["steer_startup_hold"][0]["torque_can"] == 0
   assert 0x9d in tx_addrs("cancel")
   assert 0x9d in tx_addrs("icbm_taps")
   assert tx_addrs("stock_radar_back") == {0x243, 0x440}
@@ -292,7 +297,7 @@ BUTTONS = {None: {}, "main": {"MODE_Y": 1, "MODE_Y_INV": 0}, "set": {"SET_M": 1,
 class SimCar:
   """The car's side of the bus: what carstate parses, at the car's own rates, and the closed loops
   the port relies on. The radar answers its UDS session and falls silent in programming, the EPS
-  echoes the torque the panda let through, the body lets go of a hold on the unlatch pulse and
+  applies the torque the panda let through as its firmware does (eps_model.EpsModel), the body lets go of a hold on the unlatch pulse and
   disarms MRCC on a master press."""
 
   def __init__(self):
@@ -302,6 +307,8 @@ class SimCar:
     self.frame = 0
     self.radar_alive = True
     self.eps_request = 0
+    self.eps = EpsModel()
+    self.eps_effective = 0.
     self.btn_counter = 0
     self.replies: list = []
     self.release_at: int | None = None
@@ -316,7 +323,7 @@ class SimCar:
       "STEER_TORQUE": {"STEER_TORQUE_SENSOR": s["driver_torque"]},
       "WHEEL_SPEEDS": {w: kph for w in ("FL", "FR", "RL", "RR")},
       "STEER": {"STEER_ANGLE": 0.},
-      "STEER_RATE": {"LKAS_REQUEST": self.eps_request, "LKAS_EFFECTIVE": 0 if s["lkas_block"] else self.eps_request,
+      "STEER_RATE": {"LKAS_REQUEST": self.eps_request, "LKAS_EFFECTIVE": 0 if s["lkas_block"] else self.eps_effective,
                      "LKAS_BLOCK": s["lkas_block"], "LKAS_TRACK_STATE": s["lkas_track"]},
       "CRZ_EVENTS": {"CRZ_SPEED": s["crz_speed"]},
       "GEAR": {"GEAR": s["gear"]},
@@ -357,6 +364,7 @@ class SimCar:
         self.release_at = self.frame + 4
       elif addr == 0x9d and dat[:3] == b"\x00\x81\xfe" and self.disarm_at is None:
         self.disarm_at = self.frame + 8
+    self.eps_effective = self.eps.step(self.eps_request, self.state["v"] * CV.MS_TO_KPH, not self.state["lkas_block"], DT_CTRL)
     if self.release_at == self.frame:
       self.state["hold"], self.release_at = False, None
     if self.disarm_at == self.frame:
