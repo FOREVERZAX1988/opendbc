@@ -110,21 +110,21 @@ class TestSteerRailSchedule:
     assert all(0.0 < r <= 1.0 for r in rail)
     # the ceiling over the one 1200-count scale: monotone, no cliff to interpolate across
     assert rail == sorted(rail, reverse=True)
-    assert rail[0] == pytest.approx(1148.0 / 1200.0)
-    assert rail[-1] == pytest.approx(620.0 / 1200.0)
+    # the firmware's delivered ceiling: the map's 1117-count plateau, its 622-count limit from 50 km/h
+    assert rail[0] == pytest.approx(1117.0 / 1200.0, abs=1e-3)
+    assert rail[-1] == pytest.approx(622.0 / 1200.0, abs=1e-3)
 
   def test_no_ceiling_returns_none(self):
     assert get_steer_rail_schedule(brand_cp(brand="toyota")) is None
 
 
 class TestSteerSlewSchedule:
-  def test_mazda_steer_to_zero_slew(self):
-    # 10 counts/frame both ways over the flat 1200
-    assert get_steer_slew_schedule(cx5_2022_cp()) == ([0.0], [10.0 / 1200.0], [10.0 / 1200.0])
-
-  def test_legacy_mazda_slew(self):
-    # legacy firmware on the same EPS hardware: the same 10 counts/frame over the flat 1200
-    assert get_steer_slew_schedule(legacy_fw_cp()) == ([0.0], [10.0 / 1200.0], [10.0 / 1200.0])
+  @pytest.mark.parametrize("make_cp", [cx5_2022_cp, legacy_fw_cp], ids=["cx5_2022", "legacy_fw"])
+  def test_mazda_slews_at_the_eps(self, make_cp):
+    # the controller slews delivered torque at the EPS's own 933 counts/s over the flat 1200
+    bp, up, down = get_steer_slew_schedule(make_cp())
+    assert bp == [0.0]
+    assert up == down == [pytest.approx(9.33 / 1200.0, rel=1e-3)]
 
   @pytest.mark.parametrize("brand", ["tesla", "notabrand"])  # angle steering has no STEER_DELTA_UP/DOWN
   def test_brand_without_rate_limits_returns_none(self, brand):
@@ -167,8 +167,9 @@ class TestLegacyFirmwareEntry:
 
 class TestTuneScale:
   @pytest.mark.parametrize("make_cp", [cx5_2022_cp, legacy_fw_cp, swapped_cp], ids=["cx5_2022", "legacy_fw", "eps_swap"])
-  def test_mazda_eps_hardware_is_one_and_a_half_upstreams_scale(self, make_cp):
-    assert get_tune_scale(make_cp()) == 1.5
+  def test_mazda_scale_is_delivered_over_upstreams_request(self, make_cp):
+    # 1200 delivered over 800 requested at the map's highway gain of 0.94
+    assert get_tune_scale(make_cp()) == pytest.approx(1.5 / 0.94, rel=2e-3)
 
   @pytest.mark.parametrize("cp_kwargs", [
     dict(brand="toyota", fingerprint="TOYOTA_RAV4_TSS2"),

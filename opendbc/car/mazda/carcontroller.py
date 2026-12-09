@@ -1,12 +1,14 @@
 from collections import deque
+from types import SimpleNamespace
 
 import numpy as np
 
 from opendbc.can import CANPacker
-from opendbc.car import Bus, DT_CTRL, structs
+from opendbc.car import Bus, DT_CTRL, rate_limit, structs
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
-from opendbc.car.mazda import mazdacan
+from opendbc.car.mazda import eps_model, mazdacan
 from opendbc.car.mazda.longitudinal import AccelShaper, LeadIcon, StandstillHold
 from opendbc.car.mazda.radar_session import RadarSessionManager, RadarSessionState
 from opendbc.car.mazda.values import CarControllerParams, Buttons, MazdaFlags
@@ -64,10 +66,17 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     IntelligentCruiseButtonManagementInterface.__init__(self, CP, CP_SP)
     MadsCarController.__init__(self)
     self.params = CarControllerParams(CP)
-    # The non-delivery latch belongs to the steer-to-zero firmware alone.
-    self.steer_to_zero = bool(CP.flags & MazdaFlags.STEER_TO_ZERO_EPS)
+    # apply_driver_steer_torque_limits' view of the params, with this frame's request steps
+    self.request_limits = SimpleNamespace(STEER_DELTA_UP=self.params.STEER_DELTA_UP, STEER_DELTA_DOWN=self.params.STEER_DELTA_DOWN,
+                                          STEER_DRIVER_ALLOWANCE=self.params.STEER_DRIVER_ALLOWANCE,
+                                          STEER_DRIVER_FACTOR=self.params.STEER_DRIVER_FACTOR,
+                                          STEER_DRIVER_MULTIPLIER=self.params.STEER_DRIVER_MULTIPLIER)
     self.g46l = bool(CP.flags & MazdaFlags.G46L_RADAR)
     self.apply_torque_last = 0
+    # the torque the last request commands, settled: the slew's reference. Faded only while the
+    # request is making up the fade-in, so a block's fade-out never shrinks the command itself.
+    self.command_last = 0.
+    self.fade = eps_model.FadeEstimate(DT_CTRL)
     self.driver_torque_samples: deque[float] = deque(maxlen=self.params.STEER_DRIVER_SAMPLES)
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.cancel_counter = 0
@@ -98,21 +107,30 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
       # a blind ramp to the rail; the camera's own 0x243 is forwarded meanwhile. See
       # docs/zoompilot/mazda-lateral.md, "LKAS_FAULT".
       self.apply_torque_last = 0
+      self.command_last = 0.
 
+    speed_kph = CS.eps_speed * CV.MS_TO_KPH
+    fade = self.fade.update(not CS.lkas_blocked)
+    # Through the fade-in after each re-arm the EPS scales its output down; the request makes that
+    # up. Not through the fade-out: that is the EPS letting go.
+    boosting = CC.latActive and not CS.lkas_blocked and 0. < fade < 1.
     if CC.latActive:
-      # calculate steer and also set limits due to driver torque
-      new_torque = int(round(CC.actuators.torque * self.params.STEER_MAX))
-
-      # Clamp to applied EPS authority so controlsd can detect saturation. Keep this separate
-      # from STEER_MAX because the torque parameters are expressed on STEER_MAX.
-      eps_ceiling = round(float(np.interp(CS.out.vEgoRaw, self.params.EPS_CEILING_LOOKUP[0],
-                                          self.params.EPS_CEILING_LOOKUP[1])))
-      new_torque = int(np.clip(new_torque, -eps_ceiling, eps_ceiling))
+      # The delivered torque wanted, inside the EPS's ceiling and at its slew, so the command
+      # never asks for what the EPS will not apply or leads what it does. eps_model.py.
+      ceiling = eps_model.ceiling(speed_kph)
+      delivered = float(np.clip(CC.actuators.torque * self.params.STEER_MAX, -ceiling, ceiling))
 
       # Yield a share of the command to a driver pushing against it.
-      driver_opposing = -np.sign(new_torque) * CS.out.steeringTorque
-      new_torque = int(round(new_torque * float(np.interp(driver_opposing, self.params.STEER_OVERRIDE_BP,
-                                                          self.params.STEER_OVERRIDE_V))))
+      driver_opposing = -np.sign(delivered) * CS.out.steeringTorque
+      delivered *= float(np.interp(driver_opposing, self.params.STEER_OVERRIDE_BP, self.params.STEER_OVERRIDE_V))
+      delivered = rate_limit(delivered, self.command_last, -self.params.EPS_SLEW, self.params.EPS_SLEW)
+
+      # Never boosted past the map's knee: above it the request moves 3.6 counts per delivered
+      # count and the panda's 10 a frame could not come back down as the fade rises, overshooting.
+      if boosting:
+        top = max(eps_model.linear_limit(speed_kph), abs(delivered))
+        delivered = float(np.clip(delivered / fade, -top, top))
+      new_torque = int(round(eps_model.request_for(delivered, speed_kph)))
 
       # Use the worst sample plus margin to stay inside panda's fresher driver-torque envelope.
       if new_torque >= 0:
@@ -120,12 +138,13 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
       else:
         driver_torque = max(self.driver_torque_samples) + self.params.STEER_DRIVER_MARGIN
 
-      apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last,
-                                                      driver_torque, self.params)
+      # the request's step: wider where it crosses the map's flat zone, as the panda allows
+      self.request_limits.STEER_DELTA_UP, self.request_limits.STEER_DELTA_DOWN = self.params.request_deltas(self.apply_torque_last)
+      apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, driver_torque,
+                                                      self.request_limits, self.params.EPS_STEER_MAX)
 
-    # Stop requesting torque while carstate says the EPS will not take it: after the
-    # non-delivery latch, or through its first engagement of the cycle. Recovery ramps from zero.
-    if self.steer_to_zero and (CS.steer_undelivered or CS.steer_first_engage_hold):
+    # Exactly zero until the EPS first applies torque: its start-up check faults on anything else.
+    if CS.steer_startup_hold:
       apply_torque = 0
 
     # Do not cancel a stock MRCC engagement while the stock radar still owns the bus.
@@ -147,6 +166,8 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     can_sends.extend(self.update_mrcc_cleanup(CC, CC_SP, CS, self.radar_session.handback_active))
 
     self.apply_torque_last = apply_torque
+    settled = eps_model.steady_delivered(apply_torque, speed_kph)
+    self.command_last = settled * fade if boosting else settled
 
     if self.CP.openpilotLongitudinalControl:
       can_sends.extend(self.update_longitudinal(CC, CC_SP, CS))
@@ -165,7 +186,8 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
       can_sends.extend(IntelligentCruiseButtonManagementInterface.update_icbm(self, CC_SP, CS, self.packer, self.frame, self.last_button_frame))
 
     new_actuators = CC.actuators.as_builder()
-    new_actuators.torque = apply_torque / self.params.STEER_MAX
+    # what the EPS applies for this request, settled, with its fade
+    new_actuators.torque = settled * fade / self.params.STEER_MAX
     new_actuators.torqueOutputCan = apply_torque
     # Report the command sent on the wire after clipping, holds, slew, and overrides.
     new_actuators.accel = self.accel_last

@@ -192,6 +192,19 @@ static bool mazda_openpilot_controlling(void) {
   return safety.controls_allowed_lateral || (safety.controls_allowed && !safety.m_mads_state.system_enabled);
 }
 
+// The EPS maps the request to torque through a table with two bends: past 660 counts a request
+// count moves the delivered torque a fifth to a quarter as far, up to 1320. How many of the counts
+// between two requests lie in that zone, on either side of zero.
+#define MAZDA_EPS_KNEE 660
+#define MAZDA_EPS_PLATEAU 1320
+static int mazda_flat_span(int a, int b) {
+  int lo = safety_min_int(a, b);
+  int hi = safety_max_int(a, b);
+  int pos = safety_min_int(hi, MAZDA_EPS_PLATEAU) - safety_max_int(lo, MAZDA_EPS_KNEE);
+  int neg = safety_min_int(hi, -MAZDA_EPS_KNEE) - safety_max_int(lo, -MAZDA_EPS_PLATEAU);
+  return safety_max_int(pos, 0) + safety_max_int(neg, 0);
+}
+
 static bool mazda_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits MAZDA_STEERING_LIMITS = {
     .max_torque = 800,
@@ -203,14 +216,23 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
     .type = TorqueDriverLimited,
   };
 
-  // The measured EPS envelope, which MAZDA_PARAM_EPS_HW selects over the one above: the EPS's ~1000 counts/s hardware slew (12 counts per 12 ms 0x241
-  // frame) at 100 Hz, with max_rate_down equal to the controller retreat rate so driver-limit
-  // winddown frames remain valid.
+  // The 2022 EPS's envelope, which MAZDA_PARAM_EPS_HW selects over the one above. max_torque is
+  // where the EPS's own map stops giving more torque (its plateau below 40 km/h; it limits itself
+  // to 622 counts from 50 km/h). The rate is about the EPS's 933 counts/s slew at 100 Hz, with
+  // max_rate_down equal to the controller retreat rate so driver-limit winddown frames remain
+  // valid. A count inside the map's flat zone weighs 2/7 of one outside it, in both rates and in
+  // the real-time delta: 35 a frame there delivers what 10 a frame does below the knee.
+  // CarControllerParams.request_delta is the controller's copy.
+  int eps_hw_torque = 0;
+  if (msg_matches(msg, MAZDA_LKAS, MAZDA_MAIN)) {
+    eps_hw_torque = from_offset(GET_BYTES_BE(msg, 0, 2) & 0xFFFU, 2048);
+  }
+  const int eps_hw_rate = (70 + (5 * mazda_flat_span(safety.desired_torque_last, eps_hw_torque))) / 7;
   const TorqueSteeringLimits MAZDA_EPS_HW_STEERING_LIMITS = {
-    .max_torque = 1200,
-    .max_rate_up = 10,
-    .max_rate_down = 10,
-    .max_rt_delta = 320,
+    .max_torque = MAZDA_EPS_PLATEAU,
+    .max_rate_up = eps_hw_rate,
+    .max_rate_down = eps_hw_rate,
+    .max_rt_delta = (2240 + (5 * mazda_flat_span(safety.rt_torque_last, eps_hw_torque))) / 7,
     .driver_torque_multiplier = 15,
     .driver_torque_allowance = 15,
     .type = TorqueDriverLimited,

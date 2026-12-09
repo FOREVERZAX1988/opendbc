@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from functools import cache
 from enum import Enum, IntFlag, StrEnum
 
 from opendbc.car import Bus, CarSpecs, DbcDict, DT_CTRL, PlatformConfig, Platforms
@@ -7,6 +8,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.structs import CarParams
 from opendbc.car.docs_definitions import CarFootnote, CarHarness, CarDocs, CarParts, Column
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries
+from opendbc.car.mazda.eps_model import PLATEAU_REQUEST, SLEW_COUNTS_PER_S, ceiling_lookup, flat_span, small_signal_gain
 from opendbc.car.vin import Vin, is_valid_vin
 
 Ecu = CarParams.Ecu
@@ -15,24 +17,48 @@ Ecu = CarParams.Ecu
 # Steer torque limits
 
 class CarControllerParams:
-  # The measured EPS envelope, mazda.h's MAZDA_EPS_HW_STEERING_LIMITS: the panda's safety tests take
-  # their numbers from here. Evidence for every constant below: the Constants tables in
-  # docs/zoompilot/mazda-lateral.md and mazda-longitudinal.md.
-  EPS_STEER_MAX = 1200            # theoretical max_steer 2047
-  STEER_DELTA_UP = 10             # torque increase per refresh: the EPS's own ~1000 counts/s slew
-  STEER_DELTA_DOWN = 10           # torque decrease per refresh
+  # The controller commands delivered torque (eps_model.py): actuators.torque x STEER_MAX is the
+  # LKAS_EFFECTIVE it wants, and the carcontroller inverts the EPS's map into the 0x243 request.
+  # Evidence for every constant: the Constants tables in docs/zoompilot/mazda-lateral.md.
+  STEER_MAX = 1200                # delivered counts per unit torque: the scale every tune is on
+  # The request envelope, mazda.h's MAZDA_EPS_HW_STEERING_LIMITS: the panda's safety tests take
+  # their numbers from here.
+  EPS_STEER_MAX = PLATEAU_REQUEST # the map's plateau below 40 km/h; theoretical max_steer 2047
+  STEER_DELTA_UP = 10             # request increase per refresh
+  STEER_DELTA_DOWN = 10           # request decrease per refresh
+  # Between the map's knee and its plateau a request count moves the delivered torque a fifth to
+  # a quarter as far, so a step there counts 2/7: 35 a frame inside it, which is the same 9 or so
+  # delivered counts a frame as 10 gives below the knee. request_deltas() and mazda.h's
+  # mazda_flat_span() are the two copies of this rule.
+  STEER_DELTA_FLAT_NUM = 5        # counts added to a step ...
+  STEER_DELTA_FLAT_DEN = 7        # ... per this many of its counts in that zone
+  STEER_RT_DELTA = 320            # the panda's 250 ms allowance, widened by the same rule
   STEER_DRIVER_ALLOWANCE = 15     # allowed driver torque before start limiting
   STEER_DRIVER_MULTIPLIER = 15    # weight driver torque, tuned for the 2022 EPS
   STEER_DRIVER_FACTOR = 1         # from dbc
-  # The share of the command given up to a driver pushing against it, the same at every speed.
-  # The headroom above is on the 1200 rail, so it never reached the 620 highway ceiling.
-  STEER_OVERRIDE_BP = [STEER_DRIVER_ALLOWANCE, 50]  # opposing driver torque, counts
+  # The EPS's own slew on delivered torque, per refresh: the command never leads what it applies.
+  EPS_SLEW = SLEW_COUNTS_PER_S * DT_CTRL
+  # The share of the command given up to a driver pushing against it, the same at every speed. The
+  # EPS drops LKAS for 3 s once its filtered driver torque (0x240 reports it x 10/256) exceeds 768,
+  # i.e. 30 counts here, against its own LKAS torque for 1.5 s; all of it is given up before that.
+  STEER_OVERRIDE_BP = [STEER_DRIVER_ALLOWANCE, 27]  # opposing driver torque, counts
   STEER_OVERRIDE_V = [1., 0.]                       # fraction of the command kept
   STEER_STEP = 1  # 100 Hz
-  # Upstream's STEER_MAX, the scale params.toml's tunes, NNLC models and the manual torque override
-  # use: latAccelFactor x TUNE_SCALE, friction / TUNE_SCALE.
+  # params.toml's tunes and the manual torque override are on upstream's STEER_MAX in request
+  # counts. TUNE_STEER_MAX requested is gain x that delivered, the map's gain from 50 km/h (0.94)
+  # where those single-number tunes are fitted; the speed-dep seeds carry the rest of the range.
   TUNE_STEER_MAX = 800
-  TUNE_SCALE = EPS_STEER_MAX / TUNE_STEER_MAX
+  TUNE_SCALE = STEER_MAX / (TUNE_STEER_MAX * small_signal_gain(100.))
+  # Upstream's proportional gain is a constant ~90 delivered counts per degree of wheel error at
+  # every speed. At a crawl this wheel sticks until ~450 counts and then slips at 50-70 deg/s,
+  # and the EPS's slew takes 0.5-1 s to back off: the command limit-cycles. This scale on the
+  # torque controller's kp ends it on the fitted plant (docs/zoompilot/mazda-lateral.md, "Crawl");
+  # below 2 m/s it gives back gain, or the wheel stays stuck short of a parking-speed target.
+  LOW_SPEED_KP_SCALE_LOOKUP = ([2., 3., 7.5], [0.6, 0.4, 1.])  # m/s, factor
+  # The delivered ceiling by speed: the map's plateau, then the speed limit (1117 counts to 30 km/h,
+  # 995 at 40, 622 from 50). controlsd sees saturation there. Legacy firmware shares the tune and
+  # adds only the 45 kph floor.
+  EPS_CEILING_LOOKUP = ceiling_lookup()
 
   ACCEL_MAX = 2.0   # m/s2
   ACCEL_MIN = -3.5  # m/s2
@@ -48,6 +74,12 @@ class CarControllerParams:
   STOCK_RADAR_GUARD_T = 1.27   # silence before ownership is trusted, ~12x the longest stock gap
   STOCK_RADAR_ACK_GUARD_T = 0.25  # the same once the radar acknowledged our programming request
   CAM_LANEINFO_FRESH_T = 1.5   # longer than one ~2 Hz CAM_LANEINFO period
+
+  # The steer-to-zero EPS engaged but refusing torque (LKAS_BLOCK without TRACK_STATE) this long at
+  # road speed, with torque asked for during it, is a lost steering stream: the steerFaultTemporary
+  # banner. 63 h of drives: 5 such, every one a real dropout; lateral switched off never arms it.
+  STEER_REFUSED_ALERT_T = 1.0
+  STEER_REFUSED_ALERT_MIN_SPEED = 12. * CV.MPH_TO_MS
 
   # The car's lane keep back on, the EPS holds LKAS_BLOCK for ~3 s whatever it is sent.
   LKAS_REARM_T = 3.0           # no lift of the block counts before this
@@ -86,30 +118,29 @@ class CarControllerParams:
   ACCEL_WINDUP_LIMIT = 4.0 * DT_CTRL     # m/s2 per frame
   ACCEL_WINDDOWN_LIMIT = -10.0 * DT_CTRL  # m/s2 per frame, clips only the p99.9+ steps
 
+  @classmethod
+  def request_delta(cls, last: int, new: int) -> int:
+    """The step the panda allows from one request to the next: mazda_tx_hook's rate."""
+    return (cls.STEER_DELTA_UP * cls.STEER_DELTA_FLAT_DEN + cls.STEER_DELTA_FLAT_NUM * flat_span(last, new)) // cls.STEER_DELTA_FLAT_DEN
+
+  @classmethod
+  @cache  # every frame; `last` is bounded by EPS_STEER_MAX
+  def request_deltas(cls, last: int) -> tuple[int, int]:
+    """(up, down): the largest steps from `last` away from zero and toward it that the panda
+    allows. Every smaller step in the same direction is allowed too: a step's allowance grows
+    by at most 5/7 of a count per count."""
+    def largest(sign: int) -> int:
+      step = cls.STEER_DELTA_UP
+      while cls.request_delta(last, last + sign * (step + 1)) >= step + 1:
+        step += 1
+      return step
+    away = 1 if last >= 0 else -1
+    return largest(away), largest(-away)
+
   def __init__(self, CP):
     # Use a sample window and margin to stay inside panda's fresher driver-torque envelope.
     self.STEER_DRIVER_SAMPLES = 10
     self.STEER_DRIVER_MARGIN = 2
-
-    # One scale at every speed keeps the learned torque parameters in one unit (docs/zoompilot/lateral-tune.md).
-    self.STEER_MAX = self.EPS_STEER_MAX
-    # Clamp to the measured applied-torque ceiling so controlsd can detect saturation.
-    self.EPS_CEILING_LOOKUP = ([8.0, 8.5, 9.4, 10.3, 11.2, 12.1, 13.0, 13.9, 14.5],
-                               [1148, 1132, 1092, 1048, 1012,  920,  808,  676,  620])
-
-    if CP.flags & MazdaFlags.STEER_TO_ZERO_EPS:
-      # Stop commanding after sustained zero delivery to avoid a camera steering fault. Use
-      # LKAS_EFFECTIVE because LKAS_BLOCK may still permit partial delivery.
-      self.STEER_UNDELIVERED_MIN = 200      # counts; below this the EPS rounds to zero anyway
-      self.STEER_UNDELIVERED_FRAMES = 20    # 200 ms at 100 Hz
-
-      # Alert only after sustained non-delivery above maneuvering speed. Suppress normal
-      # low-speed standby blocks identified by LKAS_TRACK_STATE.
-      self.STEER_UNDELIVERED_ALERT_FRAMES = 80    # 0.8 s at 100 Hz, on top of the latch's 0.2
-      self.STEER_UNDELIVERED_ALERT_MIN_SPEED = 12. * CV.MPH_TO_MS
-      # A block that began below this speed is the EPS's standby from a stop; only one that began
-      # rolling can be a dropout. carstate's first-engagement hold uses the same boundary.
-      self.STEER_UNDELIVERED_ALERT_ORIGIN_SPEED = 1.0  # m/s
 
 
 @dataclass
@@ -144,7 +175,8 @@ class MazdaFlags(IntFlag):
   # LKAS_TRACK_STATE standby semantics.
   STEER_TO_ZERO_EPS = 2
   # Every other gen1 Mazda EPS: the same hardware on firmware that keeps the 45 kph floor. Same
-  # envelope and tune; the floor, the non-delivery latch and alpha long stay with steer-to-zero.
+  # envelope and tune; the floor, the start-up hold, the refusal alert and alpha long stay with
+  # steer-to-zero.
   LEGACY_FW_EPS = 4
   # Everything keyed on the measured hardware rather than on what the firmware permits.
   EPS_HW = STEER_TO_ZERO_EPS | LEGACY_FW_EPS
