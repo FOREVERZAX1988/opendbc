@@ -437,3 +437,8 @@ void init_tests(void){
   safety_heartbeat_mads(false);
   SAFETY_SET(heartbeat_engaged_mads_mismatches, 0U);
 }
+
+// safety.h's check of a race slot's hold, for slots no mode offers
+const RaceSlot *check_race_slot(const RaceSlot *slot) {
+  return race_slot_checked(slot);
+}

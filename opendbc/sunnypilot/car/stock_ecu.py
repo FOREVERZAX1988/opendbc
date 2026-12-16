@@ -9,7 +9,7 @@ The stock ECU transition contract.
 A brand that silences a stock ECU for openpilot longitudinal (Mazda's radar) reports where
 that ownership stands through one state, so card and the UI never read brand state. The
 controller exposes it as `stock_ecu_state`; a controller without the attribute silences
-nothing (NOT_NEEDED). The one exception is TAKEOVER_BRANDS: before the car's first report
+nothing (NOT_NEEDED). The one exception is takes_over_every_drive: before the car's first report
 there is no state to read.
 
 The state is the driver's view: what, if anything, they have to do. Ownership details (which
@@ -19,6 +19,8 @@ engagement can follow; a session acknowledgement is never readiness. RESTORED an
 also the answers the lifecycle's hand-back request gets (stock_ecu_handback.py).
 """
 from enum import StrEnum
+
+from opendbc.car.mazda.values import radar_teardown
 
 
 class StockEcuState(StrEnum):
@@ -39,6 +41,8 @@ ENGAGES_NORMALLY = frozenset({StockEcuState.NOT_NEEDED, StockEcuState.READY, Sto
 # the car is a lateral-only one to the driver: no following distance to show or change.
 OWNED = frozenset({StockEcuState.NOT_NEEDED, StockEcuState.READY})
 
-# Brands whose openpilot longitudinal starts every drive with a takeover: before the car's first
-# report (offroad, the first seconds onroad) the state is known to be not yet owned.
-TAKEOVER_BRANDS = frozenset({"mazda"})
+def takes_over_every_drive(CP) -> bool:
+  """Whether this car's openpilot longitudinal starts every drive with a takeover: before the car's first report
+  (offroad, the first seconds onroad) the state is known to be not yet owned. Mazda's radar teardown, its alpha long
+  default, does; its radar race leaves the radar in charge of engagement."""
+  return CP.brand == "mazda" and radar_teardown(CP)

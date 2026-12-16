@@ -110,7 +110,13 @@ class TestToyotaSafetyBase(common.CarSafetyTest, common.LongitudinalAccelSafetyT
       self.assertEqual(should_tx and ecu_disabled and not stock_longitudinal, self._tx(tester_present))
 
   def test_enhanced_bsm(self):
-    # SP: enable/disable/poll left+right blind spot debug mode, sent to the radar diagnostic address
+    # SP: enable/disable/poll left+right blind spot debug mode, sent to the radar diagnostic address.
+    # The fork also whitelists the door lock/unlock UDS service on this same port; upstream's
+    # feature-gated BSM test is kept and extended to cover that fork-specific exception.
+    addr_allowed = not self.SAFETY_PARAM & (ToyotaSafetyFlags.STOCK_LONGITUDINAL | ToyotaSafetyFlags.SECOC)
+    stock_long_bsm = bool(self.SAFETY_PARAM & ToyotaSafetyFlags.STOCK_LONGITUDINAL) and not self.SAFETY_PARAM & ToyotaSafetyFlags.SECOC
+    base_param_sp = self._safety_param_sp & ~ToyotaSafetyFlagsSP.ENHANCED_BSM
+
     valid_msgs = [
       b"\x41\x02\x10\x60\x00\x00\x00\x00",  # enable left
       b"\x41\x02\x10\x01\x00\x00\x00\x00",  # disable left
@@ -119,18 +125,47 @@ class TestToyotaSafetyBase(common.CarSafetyTest, common.LongitudinalAccelSafetyT
       b"\x42\x02\x10\x01\x00\x00\x00\x00",  # disable right
       b"\x42\x02\x21\x69\x00\x00\x00\x00",  # poll right
     ]
-    for msg in valid_msgs:
-      pkt = libsafety_py.make_CANPacket(0x750, 0, msg)
-      self.assertTrue(self._tx(pkt), msg.hex())
-
     invalid_msgs = [
       b"\x41\x02\x10\x61\x00\x00\x00\x00",  # wrong subfunction
       b"\x43\x02\x10\x60\x00\x00\x00\x00",  # wrong sub-address (not left/right)
       b"\x41\x02\x10\x60\x01\x00\x00\x00",  # non-zero trailing bytes
     ]
-    for msg in invalid_msgs:
-      pkt = libsafety_py.make_CANPacket(0x750, 0, msg)
-      self.assertFalse(self._tx(pkt), msg.hex())
+    # SP: door lock/unlock diagnostics. Byte order is GET_BYTES_64_LE, so the UDS
+    # constants 0x0000400011300540 / 0x0000800011300540 map to these payloads.
+    door_lock_msgs = [
+      b"\x40\x05\x30\x11\x00\x40\x00\x00",  # unlock
+      b"\x40\x05\x30\x11\x00\x80\x00\x00",  # lock
+    ]
+
+    try:
+      for feature_on in (False, True):
+        self.safety.set_current_safety_param_sp(base_param_sp | (ToyotaSafetyFlagsSP.ENHANCED_BSM if feature_on else 0))
+        self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+        self.safety.init_tests()
+
+        allowed = feature_on and (addr_allowed or stock_long_bsm)
+        for msg in valid_msgs:
+          pkt = libsafety_py.make_CANPacket(0x750, 0, msg)
+          self.assertEqual(allowed, self._tx(pkt), f"{msg.hex()} feature_on={feature_on}")
+
+        tester_present = libsafety_py.make_CANPacket(0x750, 0, b"\x0F\x02\x3E\x00\x00\x00\x00\x00")
+        self.assertEqual(addr_allowed, self._tx(tester_present), f"tester present feature_on={feature_on}")
+
+        # SP: the door lock service stays allowed regardless of the EBSM feature flag.
+        for msg in door_lock_msgs:
+          pkt = libsafety_py.make_CANPacket(0x750, 0, msg)
+          self.assertTrue(self._tx(pkt), f"door lock {msg.hex()} feature_on={feature_on}")
+
+        if not allowed:
+          continue
+
+        for msg in invalid_msgs:
+          pkt = libsafety_py.make_CANPacket(0x750, 0, msg)
+          self.assertFalse(self._tx(pkt), msg.hex())
+    finally:
+      self.safety.set_current_safety_param_sp(self._safety_param_sp)
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+      self.safety.init_tests()
 
   def test_block_aeb(self, stock_longitudinal: bool = False):
     for controls_allowed in (True, False):
@@ -433,6 +468,16 @@ class TestToyotaStockLongitudinalTorque(TestToyotaStockLongitudinalBase, TestToy
   def setUp(self):
     super().setUp()
     self.safety.set_current_safety_param_sp(self.SAFETY_PARAM_SP)
+
+
+class TestToyotaStockLongitudinalTorqueEnhancedBsm(TestToyotaStockLongitudinalTorque):
+  # The parent is decorated with @parameterized_class, which sets __test__ = False.
+  # Without this the only stock-longitudinal + EBSM safety test is never collected.
+  __test__ = True
+  TX_MSGS = TOYOTA_COMMON_TX_MSGS + [[0x750, 0]]
+  SAFETY_PARAM_SP = ToyotaSafetyFlagsSP.ENHANCED_BSM
+
+
 class TestToyotaStockLongitudinalAngle(TestToyotaStockLongitudinalBase, TestToyotaSafetyAngle):
 
   @property

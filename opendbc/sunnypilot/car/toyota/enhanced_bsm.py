@@ -110,7 +110,6 @@ class _BsmSideController:
     return can_sends
 
 
-# Enhanced BSM (@arne182, @rav4kumar)
 class EnhancedBsmCarController(EnhancedBsm):
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP):
     super().__init__(CP, CP_SP)
