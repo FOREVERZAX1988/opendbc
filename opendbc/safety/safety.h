@@ -515,6 +515,36 @@ bool safety_race_build(const CANPacket_t *stock, const CANPacket_t *op, uint32_t
   return slot_build_both(race_build_copy, stock, op, op_age_us, out);
 }
 
+// Whether the receiver's echo shows it took a race frame of ours. It only places the receiver's read for the panda's
+// bus hold, and decides nothing that is sent, so one copy answers.
+bool safety_race_echo(const CANPacket_t *echo, const CANPacket_t *sent) {
+  bool taken = false;
+  if ((safety_setup.race_slot != NULL) && (safety_setup.current_hooks->race_echo != NULL)) {
+    taken = safety_setup.current_hooks->race_echo(echo, sent);
+  }
+  return taken;
+}
+
+static bool race_idle_copy(const CANPacket_t *stock) {
+  bool idle = false;
+  if ((safety_setup.race_slot != NULL) && (safety_setup.current_hooks->race_idle != NULL) && !safety.relay_malfunction) {
+    idle = safety_setup.current_hooks->race_idle(stock);
+  }
+  return idle;
+}
+
+// Whether the receiver ignores the raced value in this frame of the sender's: only then may the panda send ours late
+// on purpose to find the receiver's read. Both copies must say so.
+bool safety_race_idle(const CANPacket_t *stock) {
+  current_copy = &safety_b;
+  const bool idle_b = race_idle_copy(stock);
+  current_copy = &safety_a;
+  const bool idle = race_idle_copy(stock);
+  const bool same = (idle == idle_b);
+  (void)safety_redundancy_check(same);
+  return idle && same;
+}
+
 static const ShadowSlot *shadow_slot_copy(void) {
   const ShadowSlot *slot = NULL;
   if (safety_setup.current_hooks->shadow_slot != NULL) {

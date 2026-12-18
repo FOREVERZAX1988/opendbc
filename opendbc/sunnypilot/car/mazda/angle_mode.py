@@ -12,6 +12,12 @@ from opendbc.car.mazda.values import ANGLE_EPS_FW
 ANGLE_MODE_PARAM = "MazdaEpsAngleMode"
 
 
+def angle_eps_fitted(CP) -> bool:
+  """The EPS reported the angle firmware, so the driver can pick how it steers. carFw keeps what the EPS
+  reported whichever way the car is set up."""
+  return CP is not None and CP.brand == "mazda" and any(fw.ecu == "eps" and fw.fwVersion in ANGLE_EPS_FW for fw in CP.carFw)
+
+
 def angle_mode_on(params_dict: dict[str, str]) -> bool:
   return str(params_dict.get(ANGLE_MODE_PARAM, "1")).strip() not in ("0", "False", "false")
 

@@ -49,7 +49,7 @@ OLD_PAIRS = ((0x0A, 0xF272), (0x0C, 0x7D80), (0x0C, 0xDAA2), (0x0D, 0x1598), (0x
              (0x10, 0x6073), (0x10, 0x1598), (0x10, 0x7228), (0x10, 0xEF73),
              # v3 (revision 2.8): the same calibration block as v4, refused on its build alone
              (0x10, 0x13B7),
-             # v4 (revision 2.9) on the current layout: its block is the bridge's, its layout is 4
+             # v4 (revision 2.9): the bridge is gone (2026-12-16), on either layout
              (0x11, 0x13B7),
              # v5 (revision 3.0): not accepted (its dropouts are why v5.1 exists); the same block as v4
              (0x12, 0x13B7))
@@ -767,21 +767,21 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
   def test_gate_listed_pair(self):
     # the IDENT page's (BUILD, CAL_ID) must be the one listed pair (angle.BUILD_ID / CAL_ID, mazda_angle.h MAZDA_ANGLE_BUILD /
     # MAZDA_ANGLE_CAL_ID)
-    self.assertEqual(set(angle.FIRMWARES), {(angle.BUILD_ID, angle.CAL_ID), (angle.BUILD_V4, angle.CAL_ID_V4)})
-    self.assertEqual((angle.BUILD_ID, angle.CAL_ID, angle.BUILD_V4, angle.CAL_ID_V4), (0x13, 0xFA90, 0x11, 0x13B7))
+    self.assertEqual(set(angle.FIRMWARES), {(angle.BUILD_ID, angle.CAL_ID)})
+    self.assertEqual((angle.BUILD_ID, angle.CAL_ID), (0x13, 0xFA90))
     payload = [angle.BUILD_ID, *CAL_ID.to_bytes(2, "big")]
     self.assertTrue(self._gate_case(lambda: (self._slow(payload=payload), [self._fast() for _ in range(3)])))
     self.assertTrue(self._gate_case(lambda: (self._arm(), self._slow(payload=payload), self._fast())))
-    # the v4 bridge (owner, 2026-12-14): build 0x11 with its own block on layout 4 only, the current build only on
-    # layout 5; v4 with the current block, and the current build with v4's, are not pairs
-    v4 = [angle.BUILD_V4, *angle.CAL_ID_V4.to_bytes(2, "big")]
-    for cross, lay in (([angle.BUILD_V4, *CAL_ID.to_bytes(2, "big")], 4), ([angle.BUILD_ID, *angle.CAL_ID_V4.to_bytes(2, "big")], 5)):
+    # the v4 bridge is gone (2026-12-16): v4 (0x11) with its own block refused on its layout 4 too, and the current build
+    # only on layout 5; v4 with the current block, and the current build with v4's, are not pairs
+    v4 = [0x11, *(0x13B7).to_bytes(2, "big")]
+    for cross, lay in (([0x11, *CAL_ID.to_bytes(2, "big")], 4), ([angle.BUILD_ID, *(0x13B7).to_bytes(2, "big")], 5)):
       self.assertFalse(self._gate_case(lambda p=cross, y=lay: (self._slow(layout=y, payload=p), [self._fast() for _ in range(3)])))
     # v5 (0x12) with its block, on its layout: unknown
-    v5 = [0x12, *angle.CAL_ID_V4.to_bytes(2, "big")]
+    v5 = [0x12, *(0x13B7).to_bytes(2, "big")]
     self.assertFalse(self._gate_case(lambda: (self._slow(layout=5, payload=v5), [self._fast() for _ in range(3)])))
     self.assertFalse(self._gate_case(lambda: (self._arm(), self._slow(layout=5, payload=v5), self._fast())))
-    self.assertTrue(self._gate_case(lambda: (self._slow(layout=4, payload=v4), [self._fast() for _ in range(3)])))
+    self.assertFalse(self._gate_case(lambda: (self._slow(layout=4, payload=v4), [self._fast() for _ in range(3)])))
     self.assertFalse(self._gate_case(lambda: (self._slow(layout=5, payload=v4), [self._fast() for _ in range(3)])))
     self.assertFalse(self._gate_case(lambda: (self._slow(layout=4, payload=payload), [self._fast() for _ in range(3)])))
 

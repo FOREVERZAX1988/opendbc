@@ -78,6 +78,28 @@ holds the bus with extended-ID frames until the PCM's own burst starts (`race_bu
 a Denso checks every frame and does not need it, but sends the same 50 Hz burst, and a hold only moves the radar's frame,
 ours right behind it, past the burst.
 
+Frames of other ECUs with IDs below 0x21B beat ours, so the hold covers a radar frame due up to about 3 ms ahead of the
+burst (`hold_gap_us`). The read is inside the burst only on a PCM that powered up that way (q = 19); on another it sits
+elsewhere in the 20 ms cycle, on a free bus, and the hold has to be timed to it instead.
+
+The panda measures where it is (`race_cal.h`) on the only frames it can lose without consequence: those a stopped car's
+radar sends with its cruise off (`mazda_race_idle`, both copies), which the PCM echoes in CRZ_EVENTS and acts on none of.
+openpilot asks with a *read request*: a CRZ_INFO with its own ACC_ACTIVE clear and a deceleration that moves every
+frame. The tx hook allows one only stopped and only below zero; `mazda_race_build` uses one only on an idle radar frame,
+and never uses it as a command. The panda sends ours late on purpose and narrows the read down from whether the echo
+follows. The frame it sends is the radar's idle frame with that accel: ACC_ACTIVE off, no standstill bits.
+
+| Rule | Test |
+|---|---|
+| A read request races only the idle frames of a stopped car's radar. | `test_a_calibration_request_races_only_the_radars_idle_frames_of_a_stopped_car` |
+| It never asks for acceleration, and is refused moving. | `test_a_calibration_request_never_asks_for_acceleration` |
+| It is never a command, and a command never races an idle frame. | `test_a_calibration_request_is_never_a_command` |
+| The idle-frame check needs the race, the radar's cruise off and a standstill. | `test_race_idle` |
+
+Until the read is measured, or handed over from an earlier drive (request 0xad, which only places the hold), openpilot
+sends no accel requests, so nothing is raced and the radar's own cruise has the car. `mazda_race_echo` (one copy) reads
+the echo; it places the hold and decides nothing that is sent. A lost race moves the read as a backstop (`race_read.h`).
+
 The dash lead (`mazda_shadow_build`, 0x21C) copies the radar's CRZ_CTRL with openpilot's lead put in. It does that only
 while controls are allowed and the radar shows cruise active. Every other bit, the radar's warnings included, is the
 radar's (`test_the_copy_carries_openpilots_lead_and_nothing_else`, `test_no_copy_unless_openpilot_has_the_car`).

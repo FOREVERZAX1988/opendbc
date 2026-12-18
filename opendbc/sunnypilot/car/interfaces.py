@@ -265,14 +265,6 @@ def _initialize_toyota(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params
       CP_SP.flags |= ToyotaFlagsSP.SP_BRAKE_ONSET.value
 
 
-def _switch(params_dict: dict[str, str], key: str, default: bool) -> bool:
-  """A bool param as the car setup is handed it (a bool, "1" / "0", bytes, or nothing): default when it is not a number"""
-  try:
-    return int(params_dict[key]) == 1
-  except (KeyError, TypeError, ValueError):
-    return default
-
-
 def _initialize_mazda(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params_dict: dict[str, str]) -> None:
   if CP.brand == 'mazda':
     # The TJA button is fitted to some trims only and the fingerprint cannot tell, so the
@@ -282,6 +274,3 @@ def _initialize_mazda(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params_
       CP_SP.safetyParam |= MazdaSafetyFlagsSP.TJA_BUTTON
     # alpha long by radar teardown (the default) or the radar race, as the driver chose
     mazda_apply_long_mode(CP, params_dict)
-    # the angle EPS's trial switch: the plan lead is on unless the param says off (a missing param is on)
-    if not _switch(params_dict, "MazdaEpsAnglePlanLead", True):
-      CP_SP.flags |= MazdaFlagsSP.ANGLE_NO_PLAN_LEAD.value

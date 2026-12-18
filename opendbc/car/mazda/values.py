@@ -97,6 +97,10 @@ class CarControllerParams:
   # 17 race drives on five PCMs took the radar's command only under gas (when the panda still
   # stopped racing for a press), at cruise-off and as the race starts, so nothing is counted until
   # RACE_SETTLE_T after the race's start: the echo trails it by up to 110 ms.
+  # The measurement of the PCM's read (panda race_cal.h): the request's accel, a deceleration only
+  RACE_READ_ACCEL_MAX = -0.2      # m/s2
+  RACE_READ_ACCEL_MIN = -1.4
+  RACE_READ_ACCEL_STEP = 0.08
   RACE_ECHO_TOL = 0.1             # m/s2
   RACE_ECHO_WINDOW_T = 0.15       # s
   RACE_RADAR_TAKEN = 5            # echo frames
@@ -286,7 +290,9 @@ class MazdaSafetyFlags(IntFlag):
   # Longitudinal by racing the live radar's CRZ_INFO (mazda_race.h, mazda_race_build).
   RADAR_RACE = 8
   # 16 selected the race's bus hold (PCM_HOLD) until the race held on every PCM; the panda ignores it.
-  # 32 was the bench race calibration (removed); the panda ignores it.
+  # Parked race calibration (the Radar race test in Developer settings, raceprobed): the race runs only with
+  # the radar's ACC off and the car stopped. Never set by the car interface.
+  RACE_PROBE = 32
   # The angle EPS (MazdaFlags.ANGLE_EPS): 0x243 carries M1 angle frames only, checked against the
   # CX-5 2022 vehicle model and gated on the EPS's fresh 0x6B2.
   ANGLE = 64

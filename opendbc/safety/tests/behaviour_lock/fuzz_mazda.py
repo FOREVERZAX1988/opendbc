@@ -15,7 +15,7 @@ from opendbc.safety.tests.test_mazda import RETIRED_PCM_HOLD
 
 # with the retired PCM_HOLD bit, which must change nothing
 FLAGS = [MazdaSafetyFlags.LONG, MazdaSafetyFlags.EPS_HW, MazdaSafetyFlags.RADAR_RACE, RETIRED_PCM_HOLD,
-         MazdaSafetyFlags.ANGLE]
+         MazdaSafetyFlags.RACE_PROBE, MazdaSafetyFlags.ANGLE]
 STEPS = 1500
 
 

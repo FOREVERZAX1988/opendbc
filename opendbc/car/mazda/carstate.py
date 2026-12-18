@@ -134,6 +134,8 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     self.race_echo_stale = False
     self.race_stale_frames = 0
     self.race_settled_frames = 0
+    # why update_race says the race is lost, for the log (cereal RaceLost): none, inhibit, radarTaken or frozen
+    self.race_lost_cause = "none"
 
     # Radar teardown (MazdaFlags.RADAR_TEARDOWN): the radar is silenced over UDS and openpilot stands
     # in for it, so cruise state comes from PEDALS and engagement waits on a guard that the radar is
@@ -167,12 +169,11 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     self.coast_model = CoastModel() if radar_race(CP) else None
     self.coast = None
 
-    # The angle EPS (angle.py): its 0x6B2 / 0x6B3 telemetry (layout 4), fed raw by the interface and
+    # The angle EPS (angle.py): its 0x6B2 / 0x6B3 telemetry (layout 5), fed raw by the interface and
     # decoded there, every 0x6B3 page included (angle_fb.pages, angle_fb.cal_id), the DRIVE frames the
     # panda refused, and how long the controller has wanted DRIVE and could not send it.
     self.angle_eps = bool(CP.flags & MazdaFlags.ANGLE_EPS)
     self.angle_fb = AngleFeedback()
-    self.angle_fb.plan_lead = not CP_SP.flags & MazdaFlagsSP.ANGLE_NO_PLAN_LEAD
     self.angle_hands_on = HandsOn()
     self.angle_drive_rejected = 0
     self.angle_unavailable_frames = 0
@@ -318,8 +319,11 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     if not racing:
       self.race_radar_taken.clear()
 
-    lost = sum(self.race_radar_taken) >= CarControllerParams.RACE_RADAR_TAKEN or self.race_stale_frames >= RACE_FREEZE_FRAMES
-    return cp.vl["CRZ_EVENTS"]["CRUISE_INHIBIT"] == 1 or lost
+    inhibit = cp.vl["CRZ_EVENTS"]["CRUISE_INHIBIT"] == 1
+    taken = sum(self.race_radar_taken) >= CarControllerParams.RACE_RADAR_TAKEN
+    frozen = self.race_stale_frames >= RACE_FREEZE_FRAMES
+    self.race_lost_cause = "inhibit" if inhibit else "radarTaken" if taken else "frozen" if frozen else "none"
+    return inhibit or taken or frozen
 
   def update_lkas_arming(self, lkas_setting_invalid: bool) -> None:
     # Armed on the setting's return (self.lkas_setting_invalid is still last frame's) until the EPS

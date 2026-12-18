@@ -97,6 +97,13 @@ static bool mazda_radar_frame_acc_only(const CANPacket_t *stock) {
          ((stock->data[6] & 0xA0U) == 0U);       // bits 53, 55 (52 STOPPING_2, 54 RESUME_UNLATCHING)
 }
 
+// The PCM ignores CRZ_INFO's accel while the radar's ACC is off, and the car is stopped: the frames the read is
+// measured on. Never one of the radar's emergency frames.
+static bool mazda_race_idle(const CANPacket_t *stock) {
+  return (stock->addr == MAZDA_CRZ_INFO) && (GET_LEN(stock) == 8U) && !GET_BIT(stock, MAZDA_CRZ_INFO_ACC_ACTIVE_BIT) &&
+         !safety.vehicle_moving && mazda_radar_frame_acc_only(stock);
+}
+
 static bool mazda_race_build(const CANPacket_t *stock, const CANPacket_t *op, uint32_t op_age_us, CANPacket_t *out) {
   const bool radar_active = GET_BIT(stock, MAZDA_CRZ_INFO_ACC_ACTIVE_BIT);
   const int op_accel = mazda_crz_info_accel(op);
@@ -117,7 +124,21 @@ static bool mazda_race_build(const CANPacket_t *stock, const CANPacket_t *op, ui
   // an older request only extends the race for a while moving, and for as long as it takes stopped
   // or the emergency lasts
   const bool extends = (op_age_us < MAZDA_RACE_HOLD_US) || !safety.vehicle_moving || emergency;
-  const bool race = radar_active && mazda_race_allowed() && op_valid && (fresh || extends);
+  // openpilot's request is one of two kinds, told apart by its own ACC_ACTIVE: a command (set), or a calibration
+  // request (clear), whose accel is a test wave that must never reach an engaged PCM
+  const bool op_command = GET_BIT(op, MAZDA_CRZ_INFO_ACC_ACTIVE_BIT);
+  bool race = radar_active && mazda_race_allowed() && op_valid && op_command && (fresh || extends);
+  // Calibration, only where the PCM ignores the accel: stopped with the radar's ACC off. openpilot's request
+  // moves, so what the PCM echoes in 0x21F shows which frame it read and when it read none (the panda's race_cal.h).
+  // It never asks for acceleration: a PCM that did act on one would only brake a stopped car.
+  const bool calibrate = mazda_race_idle(stock) && op_valid && !op_command && fresh && (op_accel < 0);
+  if (safety_setup.mazda_race_probe) {
+    race = mazda_race_idle(stock) && op_valid && fresh;  // the parked test: either kind of request
+  } else if (calibrate) {
+    race = true;
+  } else {
+    // a command, or nothing
+  }
 
   if (race) {
     const int radar_accel = mazda_crz_info_accel(stock);
@@ -131,13 +152,13 @@ static bool mazda_race_build(const CANPacket_t *stock, const CANPacket_t *op, ui
     if (safety.gas_pressed_prev) {
       accel = safety_max_int(accel, safety_min_int(radar_accel, 0));
     }
-    if (emergency || (radar_accel < MAZDA_RACE_RADAR_BRAKE_ACCEL)) {  // racing, so the radar is active
+    if (emergency || (radar_active && (radar_accel < MAZDA_RACE_RADAR_BRAKE_ACCEL))) {
       accel = safety_min_int(accel, radar_accel);
     }
     bool stopping = false;
     bool resume = false;
     // never a hold against the driver's gas
-    if (our_bits && !safety.gas_pressed_prev &&
+    if (our_bits && radar_active && !safety_setup.mazda_race_probe && !safety.gas_pressed_prev &&
         (safety.vehicle_speed.max < MAZDA_RACE_STOP_BITS_SPEED)) {
       if (fresh) {
         stopping = op_stopping && (accel <= 0);
@@ -191,6 +212,34 @@ static bool mazda_race_build(const CANPacket_t *stock, const CANPacket_t *op, ui
 // accepted by no ECU on this bus (none sends or filters one).
 #define MAZDA_RACE_HOLD_ADDR (0x21aUL << 18)
 
+// The read is q ms before 0xFD's tick, less 70 us, and 0xFD starts 86 us or more after its tick (the transmit
+// interrupt's latency, read from PCM RAM): q = 19, the read inside the burst, then 4, 9 and 14, where the bus is
+// free and only a hold timed to the read keeps the radar's frame from being the newest at it. A CX-9's PXM7-188K2-E
+// froze with the radar's frame 4 to 5 ms ahead of 0xFD and ours out long before the burst (route
+// ded445e51c0e1830/0000000b, 2026-12-16): q = 4.
+#define MAZDA_RACE_READS_US {19016U, 4016U, 9016U, 14016U}
+// CRZ_EVENTS byte 3 is the ACCEL_CMD the PCM stored at its last read, 1/31.75 m/s2 a bit from -4 (PX2G 0x091712EC).
+#define MAZDA_CRZ_EVENTS 0x21fU
+#define MAZDA_RACE_ECHO_TOL 84  // 0.082 m/s2 in CRZ_INFO's 1/1024: the echo's step and a bit
+
+static bool mazda_race_echo(const CANPacket_t *echo, const CANPacket_t *sent) {
+  bool taken = false;
+  if ((echo->addr == MAZDA_CRZ_EVENTS) && (GET_LEN(echo) == 8U) && (sent->addr == MAZDA_CRZ_INFO)) {
+    const int echoed = (((int)echo->data[3] * 4096) / 127) - 4096;  // 1024 / 31.75
+    const int diff = echoed - mazda_crz_info_accel(sent);
+    taken = (diff <= MAZDA_RACE_ECHO_TOL) && (diff >= -MAZDA_RACE_ECHO_TOL);
+  }
+  return taken;
+}
+
+#define MAZDA_RACE_SLOT_CFG(probe_on) { \
+  .addr = MAZDA_CRZ_INFO, .bus = MAZDA_MAIN, .delay_us = 0U, .max_age_us = MAZDA_RACE_FRESH_US, \
+  .period_us = MAZDA_RACE_PERIOD_US, .beacon_addr = MAZDA_PCM_BEACON, \
+  .hold_addr = MAZDA_RACE_HOLD_ADDR, .hold_gap_us = 2900U, .hold_after_us = 400U, .hold_lead_us = 200U, \
+  .echo_addr = MAZDA_CRZ_EVENTS, .echo_byte = 3U, .read_us = MAZDA_RACE_READS_US, \
+  .probe = (probe_on), \
+}
+
 static const RaceSlot *mazda_race_slot(void) {
   // Send right after the radar's frame (delay 0). Denso PCMs (PW8G) check every frame and drop
   // the radar's next one as a repeat, so any delay up to ~12 ms wins. The Mitsubishi PX2G copies
@@ -198,14 +247,17 @@ static const RaceSlot *mazda_race_slot(void) {
   // wins a read that lands between it and ours; the panda holds the bus over that read (above).
   // Every PCM gets the hold: a Denso sends 0xFD at 50 Hz too, and a hold only moves the radar's
   // frame, ours right behind it, past 0xFD, which costs it bus time and nothing else.
-  // hold_gap_us: our frame ends 430 us after the radar's, and one more frame can get between them.
+  // hold_gap_us: our frame ends 430 us after the radar's on a free bus, but every ID below CRZ_INFO beats it. Frames
+  // of the brake and steering ECUs (0x78, 0x79, 0x86, 0x211, 0x215, 0x217, 0x75, 0x76) can follow the radar's frame
+  // nose to tail into the PCM's burst, and ours then ends after the read: seen with the radar's frame starting up to
+  // 2.5 ms before 0xFD (a 2.6 s freeze, cruise fault). 2900 is what the panda's longest hold (4 ms) allows.
   // Past MAZDA_RACE_FRESH_US openpilot's request only hands back (mazda_race_build).
-  static const RaceSlot MAZDA_RACE_SLOT = {
-    .addr = MAZDA_CRZ_INFO, .bus = MAZDA_MAIN, .delay_us = 0U, .max_age_us = MAZDA_RACE_FRESH_US,
-    .period_us = MAZDA_RACE_PERIOD_US, .beacon_addr = MAZDA_PCM_BEACON,
-    .hold_addr = MAZDA_RACE_HOLD_ADDR, .hold_gap_us = 800U, .hold_after_us = 400U, .hold_lead_us = 200U,
+  // The probe's slot (MAZDA_PARAM_RACE_PROBE) differs only in letting the panda's calibration overrides through.
+  static const RaceSlot MAZDA_RACE_SLOTS[2] = {
+    MAZDA_RACE_SLOT_CFG(false),
+    MAZDA_RACE_SLOT_CFG(true),
   };
-  return safety_setup.mazda_radar_race ? &MAZDA_RACE_SLOT : NULL;
+  return safety_setup.mazda_radar_race ? &MAZDA_RACE_SLOTS[safety_setup.mazda_race_probe ? 1U : 0U] : NULL;
 }
 
 // The cluster draws the lead car from the radar's CRZ_CTRL, which under the race is the radar's own target (a stopped car
@@ -219,7 +271,7 @@ static bool mazda_shadow_build(const CANPacket_t *stock, const CANPacket_t *op, 
   const bool valid = (stock->addr == MAZDA_CRZ_CTRL) && (op->addr == MAZDA_CRZ_CTRL) && (GET_LEN(stock) == 8U) && (GET_LEN(op) == 8U) &&
                      (mazda_crz_ctrl_lead_distance(op) <= MAZDA_CRZ_CTRL_LEAD_DIST_MAX);
   // called only while mazda_shadow_slot offers the slot, so under the race
-  bool shadow = valid && safety.controls_allowed &&
+  bool shadow = valid && !safety_setup.mazda_race_probe && safety.controls_allowed &&
                 GET_BIT(stock, MAZDA_CRZ_CTRL_ACTIVE_BIT) && (op_age_us < MAZDA_SHADOW_FRESH_US);
   if (shadow) {
     // openpilot has a lead when it gives a distance (mazdacan.create_lead_request sets the lead bit with it)

@@ -158,7 +158,9 @@ class CarInterface(CarInterfaceBase):
       for addr, dat, src in frames:
         if addr == 0x440 and src == 2 and len(dat) == 8:
           raw, received = bytes(dat), True
-        elif addr == 0x21B and src == 128 and len(dat) == 8:
+        # a race frame carries the radar's ACC_ACTIVE; one without it measures the PCM's read (the panda's
+        # race_cal.h, sent late on purpose) and says nothing about the race
+        elif addr == 0x21B and src == 128 and len(dat) == 8 and dat[4] & 0x02:
           race_accels.append(crz_info_accel(bytes(dat)))
         # the angle EPS's telemetry, checked frame by frame (angle.AngleFeedback): kept out of the parser
         elif angle_fb is not None and src == 0 and addr in (FB_FAST_ADDR, FB_SLOW_ADDR):

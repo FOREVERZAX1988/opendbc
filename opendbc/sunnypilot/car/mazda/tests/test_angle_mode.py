@@ -85,24 +85,13 @@ def test_reported_firmware_is_kept():
   assert car_fw[0].fwVersion == ANGLE_FW and car_fw[0].address == mapped[0].address == 0x730
 
 
-@pytest.mark.parametrize("params,lead", [
-  ({}, True), ({"MazdaEpsAnglePlanLead": "1"}, True), ({"MazdaEpsAnglePlanLead": "0"}, False),
-  ({"MazdaEpsAnglePlanLead": False}, False), ({"MazdaEpsAnglePlanLead": None}, True),
-  ({"MazdaEpsAnglePlanLead": b"0"}, False), ({"MazdaEpsAnglePlanLead": b"1"}, True),   # bytes: read as numbers (review 3)
-  ({"MazdaEpsAnglePlanLead": 0}, False), ({"MazdaEpsAnglePlanLead": "junk"}, True),   # not a number: the default
-])
-def test_plan_lead_switch_reaches_the_car_code(params, lead):
-  # the A/B param (the plan lead on unless set off) becomes a CP_SP flag before the interface is built, and the feedback
-  # reads it there
+def test_angle_car_params_delay():
+  # CarParams carry v5.1's measured delay from the start (the firmware's own number follows on carStateSP once it reports)
   from opendbc.car.mazda import angle
-  from opendbc.sunnypilot.car.mazda.values import MazdaFlagsSP
   cached = structs.CarParams(carVin="JM3KF0000N0000000", carFw=_car_fw(ANGLE_FW))
   with structs.car.CarParams.from_bytes(cached.to_bytes()) as cached_params:
     CI = get_car(lambda wait_for_one=False: [[]], lambda msgs: None, lambda obd: None, False, False,
                  cached_params=cached_params, fixed_fingerprint=str(CAR.MAZDA_CX5_2022),
                  init_params_list_sp=[{ANGLE_MODE_PARAM: "1"}, params])
   assert CI.CP.flags & MazdaFlags.ANGLE_EPS
-  assert bool(CI.CP_SP.flags & MazdaFlagsSP.ANGLE_NO_PLAN_LEAD) == (not lead)
-  assert CI.CS.angle_fb.plan_lead == lead
-  # CarParams carry the told delay either way (the firmware's own number follows on carStateSP once it reports)
-  assert CI.CP.steerActuatorDelay == pytest.approx(angle.STEER_ACTUATOR_DELAY)
+  assert CI.CP.steerActuatorDelay == pytest.approx(angle.STEER_ACTUATOR_DELAY) == pytest.approx(0.18)

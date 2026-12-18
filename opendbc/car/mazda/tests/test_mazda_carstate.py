@@ -317,6 +317,23 @@ class TestRaceMonitor:
       ret, _ = feed(CI, i, *msgs)
     return ret, start + n
 
+  def test_the_measurement_of_the_pcms_read_is_not_a_race(self):
+    """The panda's late frames on a stopped car's idle radar frames (race_cal.h) lose the PCM's read on purpose:
+    an echo that follows none of them faults nothing, and the race that starts after it is judged from its start."""
+    CI = car_interface(alpha_long=True)
+    pk = packer()
+    for i in range(300):
+      msgs = [pk.make_can_msg("ENGINE_DATA", 0, {"SPEED": 0})]
+      if i % 2 == 0:
+        msgs.append(pk.make_can_msg("CRZ_EVENTS", 0, {"ACCEL_CMD_ECHO": -0.2}))
+        msgs.append(pk.make_can_msg("CRZ_INFO", 0, {"ACC_ACTIVE": 0, "ACCEL_CMD": 0., "COUNTER": (i // 2) % 16}))
+        msgs.append((CRZ_INFO, mazdacan.create_read_request(pk, (i // 2 + 1) % 16, mazdacan.race_read_wave(i // 2))[1], 128))
+      ret, _ = feed(CI, i, *msgs)
+      assert not ret.accFaulted
+    assert not any(CI.CS.race_accels)
+    ret, _ = self.drive(CI, 2.0, race_accel=0.5, echo=lambda i: -0.2 if i < 311 else 0.5, start=300)
+    assert not ret.accFaulted
+
   def test_radar_fields_parsed(self):
     CI = car_interface(alpha_long=True)
     self.drive(CI, 0.1)

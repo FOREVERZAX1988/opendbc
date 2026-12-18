@@ -17,6 +17,7 @@ from opendbc.car.mazda.tests.conftest import (CRZ_BTNS, CRZ_CTRL, CRZ_INFO, Long
                                               parse_frame, step, step_long)
 from opendbc.car.mazda.longitudinal import AccelShaper, StandstillHold
 from opendbc.car.mazda.values import CarControllerParams
+from opendbc.sunnypilot.car.stock_ecu import StockEcuState
 
 OFF = LongCtrlState.off
 
@@ -95,6 +96,85 @@ def test_no_request_unless_racing(cc, cs, kwargs):
   for _ in range(20):
     sends = step_long(cc, cs, accel=0.5, cruise_engaged=True, **kwargs)
     assert frame(sends, CRZ_INFO) is None
+
+
+# ---- before the panda has measured the PCM's read (CarControlSP.raceReadNeeded)
+
+def read_requests(cc, cs, n, **kwargs):
+  sent = []
+  for _ in range(n):
+    sent.extend(step_long(cc, cs, read_needed=True, **kwargs))
+  return [parse_frame(CRZ_INFO, dat) for dat in frames(sent, CRZ_INFO)]
+
+
+def test_read_requests_go_out_stopped_with_the_cruise_off(cc, cs):
+  """50 Hz, ACC_ACTIVE clear (the panda takes them as no command), a deceleration that moves every frame."""
+  reqs = read_requests(cc, cs, 200, long_active=False, enabled=False, long_state=OFF, radar_acc_active=False, standstill=True)
+  assert len(reqs) == 100
+  assert all(r["ACC_ACTIVE"] == 0 for r in reqs)
+  accels = [r["ACCEL_CMD"] for r in reqs]
+  assert CarControllerParams.RACE_READ_ACCEL_MIN - 0.01 <= min(accels) and max(accels) <= CarControllerParams.RACE_READ_ACCEL_MAX + 0.01
+  assert max(accels) < 0
+  steps = np.abs(np.diff(accels))
+  assert steps.min() > 2 / 31.75 and steps.max() < 0.1
+  assert [r["COUNTER"] for r in reqs[:17]] == [i % 16 for i in range(17)]
+
+
+@pytest.mark.parametrize("kwargs", [
+  dict(radar_acc_active=False, standstill=False, v_ego=3.),         # rolling
+  dict(radar_acc_active=True, standstill=True),                     # the radar's cruise on: its frames are commands
+], ids=["moving", "cruise_on"])
+def test_no_read_request_otherwise(cc, cs, kwargs):
+  assert read_requests(cc, cs, 40, long_active=False, enabled=False, long_state=OFF, **kwargs) == []
+
+
+def test_no_read_request_once_measured(cc, cs):
+  for _ in range(40):
+    sends = step_long(cc, cs, long_active=False, enabled=False, long_state=OFF, radar_acc_active=False, standstill=True)
+    assert frame(sends, CRZ_INFO) is None
+  assert cc.stock_ecu_state == StockEcuState.NOT_NEEDED
+
+
+def test_the_radar_keeps_the_car_until_the_read_is_measured(cc, cs):
+  """Engaged on the radar's cruise with the read unmeasured: no accel request, so the panda races nothing."""
+  assert read_requests(cc, cs, 40, accel=0.5, cruise_engaged=True, v_ego=10.) == []
+  assert cc.stock_ecu_state == StockEcuState.STOCK_CRUISE_ON
+  # measured: the race starts
+  sent = []
+  for _ in range(4):
+    sent.extend(step_long(cc, cs, accel=0.5, cruise_engaged=True, v_ego=10.))
+  assert parse_frame(CRZ_INFO, frames(sent, CRZ_INFO)[-1])["ACC_ACTIVE"] == 1
+  assert cc.stock_ecu_state == StockEcuState.NOT_NEEDED
+
+
+def test_a_car_with_an_earlier_drives_read_measures_without_waiting(cc, cs):
+  """raceReadMeasure alone: the requests go out at a stop with the cruise off, and nothing is held back."""
+  off = dict(long_active=False, enabled=False, long_state=OFF, radar_acc_active=False)
+  sent = []
+  for _ in range(40):
+    sent.extend(step_long(cc, cs, read_measure=True, standstill=True, **off))
+  assert len(frames(sent, CRZ_INFO)) == 20
+  assert all(parse_frame(CRZ_INFO, dat)["ACC_ACTIVE"] == 0 for dat in frames(sent, CRZ_INFO))
+  assert cc.stock_ecu_state == StockEcuState.NOT_NEEDED
+  # engaged: the race, as on any drive
+  sent = []
+  for _ in range(4):
+    sent.extend(step_long(cc, cs, read_measure=True, accel=0.5, cruise_engaged=True, v_ego=10.))
+  assert parse_frame(CRZ_INFO, frames(sent, CRZ_INFO)[-1])["ACC_ACTIVE"] == 1
+
+
+def test_the_wait_silences_nothing(cc, teardown_cc):
+  """Card hands back only a silenced ECU (stock_ecu.py): the race's wait is not one, the teardown's states are."""
+  assert not cc.stock_ecu_silenced
+  assert teardown_cc.stock_ecu_silenced
+
+
+def test_the_driver_is_told_to_stay_stopped_while_it_measures(cc, cs):
+  off = dict(long_active=False, enabled=False, long_state=OFF, radar_acc_active=False)
+  read_requests(cc, cs, 2, standstill=True, **off)
+  assert cc.stock_ecu_state == StockEcuState.STARTING
+  read_requests(cc, cs, 2, standstill=False, v_ego=5., **off)
+  assert cc.stock_ecu_state == StockEcuState.PARK_TO_TAKE_OVER
 
 
 def test_takeover_starts_from_the_radars_command(cc, cs):

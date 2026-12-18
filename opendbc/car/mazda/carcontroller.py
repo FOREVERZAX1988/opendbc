@@ -87,6 +87,9 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     # Radar teardown (MazdaFlags.RADAR_TEARDOWN): the radar's UDS session and the frames that stand in for it.
     self.radar_teardown = radar_teardown(CP)
     self.radar_race = radar_race(CP)
+    # the race before the panda has measured the PCM's read: the driver's view of it, and the requests sent
+    self.race_ecu_state = StockEcuState.NOT_NEEDED
+    self.race_read_requests = 0
     self.g46l = bool(CP.flags & MazdaFlags.G46L_RADAR)
     self.radar_counter = 0
     self.radar_session = RadarSessionManager()
@@ -254,8 +257,14 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
   @property
   def stock_ecu_state(self):
     """The stock ECU transition contract (opendbc/sunnypilot/car/stock_ecu.py): card reads this one
-    name and nothing brand-specific. NOT_NEEDED unless the radar teardown silences the radar."""
-    return self.radar_session.status if self.radar_teardown else StockEcuState.NOT_NEEDED
+    name and nothing brand-specific. NOT_NEEDED unless the radar teardown silences the radar, or the radar
+    race still has the PCM's read to measure (update_longitudinal)."""
+    return self.radar_session.status if self.radar_teardown else self.race_ecu_state
+
+  @property
+  def stock_ecu_silenced(self) -> bool:
+    """Whether that state is about a silenced ECU, which a hand-back has to bring back. The race silences nothing."""
+    return self.radar_teardown
 
   def update_teardown(self, CC, CC_SP, CS):
     """Radar teardown: silence the radar over UDS (radar_session.py) and stand in for it on both sides
@@ -346,7 +355,15 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     harder than the radar's and not at all while it does not brake, as the panda enforces
     (mazda_race.h, mazda_race_build): stock's envelope on any PCM.
     """
-    long_active = CC.enabled and CS.radar_acc_active  # engaged, through a gas override too
+    # The panda times its bus hold to where this PCM reads the radar's frame, and measures that at the start of
+    # every drive: stopped with the cruise off, a few seconds (card sets both flags off the panda's own report).
+    # A car with no read from an earlier drive to race on meanwhile leaves longitudinal to the radar until then:
+    # a race timed to the wrong read is lost, and a lost race is a cruise fault.
+    read_needed = CC_SP.raceReadNeeded
+    self.race_ecu_state = StockEcuState.NOT_NEEDED if not read_needed else \
+                          StockEcuState.STOCK_CRUISE_ON if CS.radar_acc_active else \
+                          StockEcuState.STARTING if CS.out.standstill else StockEcuState.PARK_TO_TAKE_OVER
+    long_active = CC.enabled and CS.radar_acc_active and not read_needed  # engaged, through a gas override too
     accel_req = CC.actuators.accel
     if CC.cruiseControl.override:
       accel_req = max(CC_SP.zoompilot.planAccel, min(CS.radar_accel, 0.))
@@ -371,5 +388,9 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     if long_active and self.frame % CarControllerParams.LONG_STEP == 0:
       can_sends.append(mazdacan.create_accel_request(self.packer, self.long_counter, accel, stopping=sm.stop_bits,
                                                      resume_unlatching=sm.resume_unlatching))
+      self.long_counter += 1
+    elif CC_SP.raceReadMeasure and not CS.radar_acc_active and CS.out.standstill and self.frame % CarControllerParams.LONG_STEP == 0:
+      can_sends.append(mazdacan.create_read_request(self.packer, self.long_counter, mazdacan.race_read_wave(self.race_read_requests)))
+      self.race_read_requests += 1
       self.long_counter += 1
     return can_sends

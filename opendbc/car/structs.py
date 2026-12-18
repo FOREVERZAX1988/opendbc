@@ -153,6 +153,12 @@ class CarControlSP:
   # silenced stock ECU to service before an onroad cycle is requested (e.g. the
   # Mazda radar's default-session hand-back)
   stockEcuHandBack: bool = auto_field()
+  # card-side only, off the panda's own report (Mazda's radar race, panda race_cal.h): the panda has yet to
+  # measure where this car's PCM reads the radar's frame this drive, so the controller asks for it while
+  # stopped with the cruise off (raceReadMeasure); and it has no earlier drive's read to race on meanwhile, so
+  # longitudinal stays with the radar until it has measured (raceReadNeeded, never set without the first).
+  raceReadMeasure: bool = auto_field()
+  raceReadNeeded: bool = auto_field()
   zoompilot: 'CarControlZP' = field(default_factory=lambda: CarControlZP())
 
   @auto_dataclass

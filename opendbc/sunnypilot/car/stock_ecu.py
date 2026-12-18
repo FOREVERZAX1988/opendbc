@@ -9,7 +9,9 @@ The stock ECU transition contract.
 A brand that silences a stock ECU for openpilot longitudinal (Mazda's radar) reports where
 that ownership stands through one state, so card and the UI never read brand state. The
 controller exposes it as `stock_ecu_state`; a controller without the attribute silences
-nothing (NOT_NEEDED). The one exception is takes_over_every_drive: before the car's first report
+nothing (NOT_NEEDED). A controller whose state can also be a wait that silences nothing (Mazda's
+radar race measuring the PCM's read) says so in `stock_ecu_silenced`: false, and there is nothing
+to hand back. The one exception is takes_over_every_drive: before the car's first report
 there is no state to read.
 
 The state is the driver's view: what, if anything, they have to do. Ownership details (which

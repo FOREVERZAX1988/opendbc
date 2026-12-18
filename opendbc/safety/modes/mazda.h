@@ -182,7 +182,13 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
   // only while controls are allowed (mazda_race_allowed).
   if (safety_setup.mazda_radar_race && msg_matches(msg, MAZDA_CRZ_INFO, MAZDA_MAIN)) {
     const int accel = mazda_crz_info_accel(msg);
-    const bool allowed = mazda_race_allowed() &&
+    // parked calibration: any request in range, since only frames the radar marks inactive race
+    // (mazda_race_build), and the PCM executes none of those
+    const bool probe = safety_setup.mazda_race_probe && !safety.vehicle_moving;
+    // a calibration request (its own ACC_ACTIVE clear) while stopped: mazda_race_build uses it only on the radar's
+    // ACC-off frames, and never as a command
+    const bool calibrate = !GET_BIT(msg, MAZDA_CRZ_INFO_ACC_ACTIVE_BIT) && !safety.vehicle_moving && (accel < 0);
+    const bool allowed = (mazda_race_allowed() || probe || calibrate) &&
                          !safety_max_limit_check(accel, MAZDA_LONG_LIMITS.max_accel, MAZDA_LONG_LIMITS.min_accel);
     if (!allowed && (accel != MAZDA_LONG_LIMITS.inactive_accel)) {
       tx = false;
@@ -338,6 +344,7 @@ static safety_config mazda_init(uint16_t param) {
   const bool longitudinal = GET_FLAG(param, MAZDA_PARAM_LONG);
   safety_setup.mazda_radar_race = radar_race && !longitudinal;
   safety_setup.mazda_longitudinal = longitudinal && !radar_race;
+  safety_setup.mazda_race_probe = safety_setup.mazda_radar_race && GET_FLAG(param, MAZDA_PARAM_RACE_PROBE);
   safety_setup.mazda_eps_hw = GET_FLAG(param, MAZDA_PARAM_EPS_HW);
   safety_setup.mazda_tja_button = GET_FLAG(safety_setup.current_safety_param_sp, MAZDA_PARAM_SP_TJA_BUTTON);
   safety_setup.mazda_angle = GET_FLAG(param, MAZDA_PARAM_ANGLE);
@@ -369,6 +376,8 @@ static const safety_hooks mazda_hooks = {
   .get_counter = mazda_get_counter,
   .race_slot = mazda_race_slot,
   .race_build = mazda_race_build,
+  .race_echo = mazda_race_echo,
+  .race_idle = mazda_race_idle,
   .shadow_slot = mazda_shadow_slot,
   .shadow_build = mazda_shadow_build,
   .fwd_clear = mazda_fwd_clear,

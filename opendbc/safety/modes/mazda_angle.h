@@ -31,11 +31,10 @@
 // forwarded, openpilot's STANDBY at the wheel (the inactive frame other brands may always send) still reaches the
 // EPS: it steers nothing and ends the angle loop at once. DRIVE stays refused, and 0x440 stays the camera's.
 #define MAZDA_ANGLE_RELEASE_MAX 100000U  // us
-// Telemetry layout 4: 0x6B3 LAYOUT on every frame, BUILD and CAL_ID on page IDENT (mazda_angle_firmware_known)
+// Telemetry layout 5: 0x6B3 LAYOUT on every frame, BUILD and CAL_ID on page IDENT (mazda_angle_firmware_known)
 #define MAZDA_ANGLE_LAYOUT       0x5U
-#define MAZDA_ANGLE_LAYOUT_V4    0x4U   // bridge (owner, 2026-12-14): v4's layout, only with build 0x11
 #define MAZDA_ANGLE_PAGE_IDENT   0U
-#define MAZDA_ANGLE_PAGE_LAST    5U      // SPEED; 6-7 do not exist in layout 4
+#define MAZDA_ANGLE_PAGE_LAST    5U      // SPEED; 6-7 do not exist in layout 5
 #define MAZDA_ANGLE_RATE_MAX     25      // 0.1 deg per frame: 250 deg/s at 100 Hz, on top of the vehicle model
 // Both counters: 0 on the first frame of a run, then 1..15 with next(c) = c % 15 + 1. A 0x6B2 counts
 // as fresh only as the second frame of an unbroken sequence or later; counter 0 counts as the first.
@@ -55,12 +54,9 @@
 // The EPS firmware DRIVE is allowed with, as the (BUILD, CAL_ID) pair from the IDENT page (car/mazda/angle.py BUILD_ID /
 // CAL_ID, checked by test). CAL_ID is the calibration block's CRC, so the pair pins the code and the tune; any other build
 // or block is refused. One pair: every car runs the current firmware (owner, 2026-12-11), 0x13 (revision 3.1) with
-// cal_target_r9c. 0x12 (revision 3.0) is not known: it dropped out on the road, which 3.1 fixes. 0x10, 0x11 and 0x12
-// share the block 0x13B7, so the build is what refuses 2.8 and 3.0; 0x11 is known only through the bridge below.
+// cal_target_r9c. Every earlier build (0x10 to 0x12) is refused; the v4 bridge (0x11) was removed on 2026-12-16.
 #define MAZDA_ANGLE_BUILD   0x13U
-#define MAZDA_ANGLE_BUILD_V4 0x11U  // bridge: v4 on layout 4; remove once every car runs the current firmware
 #define MAZDA_ANGLE_CAL_ID  0xFA90U  // cal_target_r9c, calibration v12
-#define MAZDA_ANGLE_CAL_ID_V4 0x13B7U  // cal_target_r9b, the block v4 carries
 
 // 0x082 checksum (byte 4) over the 15-bit angle and the counter, matched on every frame of a drive
 static bool mazda_steer_checksum_valid(const CANPacket_t *msg) {
@@ -84,9 +80,7 @@ static bool mazda_angle_fb_checksum_valid(const CANPacket_t *msg) {
 }
 
 static bool mazda_angle_firmware_known(uint8_t layout, uint8_t build, uint16_t cal_id) {
-  const bool current = (layout == MAZDA_ANGLE_LAYOUT) && (build == MAZDA_ANGLE_BUILD) && (cal_id == MAZDA_ANGLE_CAL_ID);
-  const bool v4 = (layout == MAZDA_ANGLE_LAYOUT_V4) && (build == MAZDA_ANGLE_BUILD_V4) && (cal_id == MAZDA_ANGLE_CAL_ID_V4);
-  return current || v4;
+  return (layout == MAZDA_ANGLE_LAYOUT) && (build == MAZDA_ANGLE_BUILD) && (cal_id == MAZDA_ANGLE_CAL_ID);
 }
 
 // The angle EPS's telemetry. Not an rx check: it exists only while the EPS is in angle mode on the
@@ -153,9 +147,9 @@ static void mazda_angle_rx_unchecked(const CANPacket_t *msg) {
       const uint8_t counter = msg->data[0] & 0xFU;
       const uint8_t page = msg->data[1] >> 5;
       const bool ident = (page == MAZDA_ANGLE_PAGE_IDENT);
-      // LAYOUT on every frame, a page layout 4 has, a known (build, calibration) pair on IDENT, and a run that
+      // LAYOUT on every frame, a page layout 5 has, the known (build, calibration) pair on IDENT, and a run that
       // starts on IDENT
-      bool status_ok = ((layout == MAZDA_ANGLE_LAYOUT) || (layout == MAZDA_ANGLE_LAYOUT_V4)) && (page <= MAZDA_ANGLE_PAGE_LAST);
+      bool status_ok = (layout == MAZDA_ANGLE_LAYOUT) && (page <= MAZDA_ANGLE_PAGE_LAST);
       if (ident) {
         const uint16_t cal_id = (uint16_t)GET_BYTES_BE(msg, 5, 2);
         status_ok = status_ok && mazda_angle_firmware_known(layout, msg->data[4], cal_id);

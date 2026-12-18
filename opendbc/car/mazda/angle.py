@@ -4,7 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-In-EPS angle steering for the KSD5 EPS, wire protocol M1 with telemetry layout 4
+In-EPS angle steering for the KSD5 EPS, wire protocol M1 with telemetry layout 5
 (zoompilot-research eps_angle/spec25/protocol_m1.md, revision 2.5; eps_angle/spec26, revision 2.6.x, the same wire).
 
 openpilot sends a target steering angle in the existing LKAS frame 0x243 and a position loop inside the
@@ -19,7 +19,7 @@ The contract with the EPS:
   frame of its sequence or later; counter 0 drops all freshness and the engage hold and starts them again
   (the second 0 of a run is the same restart).
 - STANDBY (mode 1), target = the wheel angle (0x082), until a fresh 0x6B2 shows ARMED, REF_LATCHED and no FAULT,
-  and a 0x6B3 IDENT page shows a (BUILD, CAL_ID) pair on this side's list (every 0x6B3: LAYOUT 4).
+  and a 0x6B3 IDENT page shows a (BUILD, CAL_ID) pair on this side's list (every 0x6B3: LAYOUT 5).
   STANDBY_HOLD_FRAMES of that, answered with NO_REQUEST, are kept as an extra on top of ARMED.
 - openpilot's measured angle (carState steeringAngleDeg) is 0x082, as on the torque path. The panda gets 0x082 in
   STANDBY, and the first DRIVE target is the last STANDBY target.
@@ -62,23 +62,17 @@ FB_SLOW_ADDR = 0x6B3
 # openpilot; CAL_UNKNOWN: the EPS's calibration, flash it). The earlier firmwares (0x0A, 0x0C, 0x0D, 0x10) are no longer driven;
 # eps_flash keeps their release lines to recognise and update them. A new firmware is a new pair here and in mazda_angle.h, in
 # the same change. v3 (0x10), v4 (0x11) and v5 (0x12) share one calibration block (0x13B7), so its id alone does not
-# tell them apart: the build is checked with it.
-# v5 (0x12, revision 3.0) is not accepted: it dropped out on the road twice (TRACK_FAULT after an assisted curve), which
-# is what v5.1 fixes, and the owner counts a dropout as a safety issue. A v5 EPS gets BUILD_OLD: update the EPS.
-# Bridge (owner, 2026-12-14): v4 (0x11) with its own block (CAL_ID_V4) is accepted too, only on its own telemetry
-# layout (LAYOUT_BUILDS). Remove the 0x11 entries once every car runs the current firmware.
+# tell them apart: the build is checked with it. v5.1 only (owner, 2026-12-16): the v4 bridge is gone, and an older EPS,
+# v4 on its layout 4 included, gets BUILD_OLD: update the EPS.
 # The EPS checks itself: its tracking self-check ends steering with REASON 15 TRACK_FAULT (the first trip of a power cycle
 # clears on a STANDBY, from the second the fault holds until power-off), and it owns the driver override (the hand-over
 # latch, REASON 7 / LAW_LATCHED, from stock's exit counter). A run starts only with |THETA - 0x082| within its latch
 # tolerance: otherwise REASON 6 ANGLE_INVALID, not latched, tried again every tick (ENGAGE_ACCEPT_S).
 BUILD_ID = 0x13           # v5.1, revision 3.1
 CAL_ID = 0xFA90           # cal_target_r9c as calibration v12, the spec's serialiser's
-BUILD_V4 = 0x11          # v4, revision 2.9: the bridge pair
-CAL_ID_V4 = 0x13B7       # cal_target_r9b, the block v4 carries
-FIRMWARES = {(BUILD_ID, CAL_ID): "cal_target_r9c", (BUILD_V4, CAL_ID_V4): "cal_target_r9b"}
+FIRMWARES = {(BUILD_ID, CAL_ID): "cal_target_r9c"}
 LAYOUT_VERSION = 5        # telemetry layout, every 0x6B3 byte 0 [7:4] (5: byte 1 bit 3 AT_LIMIT)
-LAYOUT_BUILDS = {4: BUILD_V4, LAYOUT_VERSION: BUILD_ID}   # the layout each accepted build speaks (bridge: v4 on 4)
-LAYOUTS_NAMING_BUILD = (4, LAYOUT_VERSION)   # IDENT pages whose BUILD names an older or newer EPS for the alert
+LAYOUTS_NAMING_BUILD = (4, LAYOUT_VERSION)   # IDENT pages whose BUILD names an older or newer EPS for the alert (4: v3/v4)
 CTR_RESTART = 0           # both counters: the first frame of a run, never inside one
 
 
@@ -184,22 +178,13 @@ ANGLE_MODEL_PLATFORM = "MAZDA_CX5_2022"
 # ---- CarParams for the angle EPS (interface.py) ----
 # steerActuatorDelay: openpilot's lagd starts from it plus 0.2 s and measures desired lateral accel (controlsState
 # desiredCurvature x v^2) against the car's (yaw rate x v), so the parameter is the end-to-end delay minus 0.2 s;
-# modeld then looks that far ahead in the plan. Two numbers, because the third drive showed they are not the same thing:
-# - LOOP_DELAY: the 0x243 target to the wheel, the EPS loop alone (r8q's loop words, the only driven loop: 0.24-0.28 s at
-#   90-130 km/h simulated, 0.20-0.32 s at 15-90 km/h measured on the third drive).
-# - STEER_ACTUATOR_DELAY: what openpilot is told, the loop delay plus PLAN_LEAD_S. The third drive measured 0.55-0.61 s
-#   desired to achieved curvature at 45-86 km/h (the column, tyres and camera take 0.25-0.33 s on this car, not 0.2), and
-#   lagd, which would learn it, cannot here (it needs 80 km/h and an NCC of 0.95). Replayed in closed loop on the low-speed
-#   turn set, the target sent 0.15 s earlier cuts the time over 1.5 deg off from 28-31 % to 19-27 %; 0.25 s starts to
-#   overshoot. Tesla's is a fixed 0.1 s and lagd learns the rest; here lagd cannot, so the constant holds the whole of it.
+# modeld then looks that far ahead in the plan. lagd itself cannot learn it on this car (it needs 80 km/h and an NCC of
+# 0.95), so the constant holds the whole of it. Measured on v5.1: lagd's estimator replayed on its first four drives
+# (MIN_VEGO lowered to 30 km/h) gives 0.377 s desired to achieved (113 windows at NCC 0.95, sd 0.05; 0.38 at 30-70 km/h,
+# 0.33 above). The plan lead older firmwares needed (their loop was 0.2 s slower) is gone with them.
 # AngleFeedback.steer_actuator_delay reports it once the IDENT page names the listed pair, carStateSP carries it and lagd
-# starts from it (openpilot sunnypilot/livedelay); AngleFeedback.plan_lead False (CP_SP ANGLE_NO_PLAN_LEAD, param
-# MazdaEpsAnglePlanLead off) reports the loop delay alone, for an A/B on the car. (The 0.70 s band above 45 km/h, off by
-# default, is sunnypilot's livedelay/firmware_lag.py PLAN_LEAD_HIGH_*, on PLAN_LEAD_FIRMWARES.)
-PLAN_LEAD_S = 0.15
-LOOP_DELAY = 0.25
-STEER_ACTUATOR_DELAY = LOOP_DELAY + PLAN_LEAD_S
-PLAN_LEAD_FIRMWARES: frozenset[tuple[int, int]] = frozenset(FIRMWARES)
+# starts from it (openpilot sunnypilot/livedelay).
+STEER_ACTUATOR_DELAY = 0.18
 
 # The 0x6B3 page cadence (spec27 PAGE_SEQ; the run's counter-0 frames are IDENT, then the cycle from its start; one 0x6B3
 # every FB_FRAME_S): LOOP / MOTOR / LAW twice a cycle, SPEED and IDENT once. No TBAR page: one is a protocol error.
@@ -365,7 +350,7 @@ def _s12(x: int) -> int:
 
 
 def decode_fast(dat: bytes | bytearray) -> dict:
-  """0x6B2, layout 4 (protocol_m1.md 3.1; unchanged since layout 2)."""
+  """0x6B2, layout 5 (protocol_m1.md 3.1; unchanged since layout 2)."""
   theta = int.from_bytes(dat[0:2], "big", signed=True)
   ref = int.from_bytes(dat[2:4], "big", signed=True)
   rate = _s12((dat[4] << 4) | (dat[5] >> 4))
@@ -375,12 +360,13 @@ def decode_fast(dat: bytes | bytearray) -> dict:
 
 
 def decode_slow(dat: bytes | bytearray) -> dict:
-  """0x6B3, layout 4 (protocol_m1.md 3.2): the flags and the slot in every frame, then the page payload.
+  """0x6B3, layout 5 (protocol_m1.md 3.2): the flags and the slot in every frame, then the page payload.
   Raw units: slot and MOTOR native EPS sign, I_TERM / D_PRE output units, DRIVER 0x082 sign. Page LAW: AUTH is the smallest
   of the authority ramp, the post-latch ramp and the opposing-hand gain; byte 5 bit 7 LAW_LATCHED, bits 6:0 SEEDS (the
   engage-seed routine's write count). Page MOTOR byte 6: HANDS (bits 2:1) 3 while latched and 0 otherwise, DRV_OPPOSE
   (bit 3: counter-torque against the direction of travel, or any torque on a straight), bits 4-5 reserved 0, ASSIST (bit 6:
-  the driver helping in the direction of travel); all of it for logs, nothing acts on it beyond the soft cue. AT_LIMIT (layout 5) is the EPS at its torque limit. No TBAR page
+  the driver helping in the direction of travel); all of it for logs, nothing acts on it beyond the soft cue. AT_LIMIT
+  (layout 5) is the EPS at its torque limit. No TBAR page
   (PAGE_CYCLE)."""
   page = dat[1] >> 5
   d = {"layout": dat[0] >> 4, "counter": dat[0] & 0xF, "page": page,
@@ -404,12 +390,12 @@ def decode_slow(dat: bytes | bytearray) -> dict:
 
 
 def slow_frame_ok(slow: dict) -> bool:
-  """A 0x6B3 this code speaks (mazda_angle.h mazda_angle_rx_unchecked): LAYOUT 4 on every frame, a page layout 4
-  has, BUILD_ID on IDENT pages, and a run (counter 0) that starts on IDENT. Anything else is sticky."""
-  if slow["layout"] not in LAYOUT_BUILDS or slow["page"] > max(Page):
+  """A 0x6B3 this code speaks (mazda_angle.h mazda_angle_rx_unchecked): LAYOUT_VERSION on every frame, a page that
+  layout has, BUILD_ID on IDENT pages, and a run (counter 0) that starts on IDENT. Anything else is sticky."""
+  if slow["layout"] != LAYOUT_VERSION or slow["page"] > max(Page):
     return False
   if slow["page"] == Page.IDENT:
-    return slow["build"] == LAYOUT_BUILDS[slow["layout"]]
+    return slow["build"] == BUILD_ID
   return slow["counter"] != CTR_RESTART
 
 
@@ -482,9 +468,6 @@ class AngleFeedback:
     self.seeds: int | None = None     # SEEDS (page LAW): the engage-seed routine's writes, for logs
     self.at_limit_frames = 0         # 0x6B3 in a row with AT_LIMIT
     self.offset_sum, self.offset_n, self.offset_done = 0., 0, False   # THETA - 0x082 after the latch (offset_check)
-    # openpilot is told STEER_ACTUATOR_DELAY (the loop delay plus PLAN_LEAD_S); False: LOOP_DELAY alone (CP_SP
-    # ANGLE_NO_PLAN_LEAD, set by carstate), for an A/B on the car
-    self.plan_lead = True
 
   def add_frame(self, addr: int, dat: bytes, t_ns: int | None = None) -> None:
     t = self.now_ns if t_ns is None else t_ns
@@ -571,8 +554,7 @@ class AngleFeedback:
           delay = self.steer_actuator_delay
           (carlog.info if delay is not None else carlog.warning)(
             {"event": "mazdaAngleEpsFirmware", "build": slow["build"], "cal_id": slow["cal_id"], "cal": FIRMWARES[self.firmware],
-             "steer_actuator_delay": delay, "loop_delay": LOOP_DELAY, "plan_lead": self.plan_lead,
-             "car_params_delay": STEER_ACTUATOR_DELAY})
+             "steer_actuator_delay": delay})
       elif slow["page"] == Page.SPEED:
         self.speed, self.speed_ns, self.speed_new = slow, t, True
       elif "seeds" in slow:
@@ -625,11 +607,11 @@ class AngleFeedback:
 
   @property
   def steer_actuator_delay(self) -> float | None:
-    """The steering delay to tell openpilot (STEER_ACTUATOR_DELAY, or LOOP_DELAY without the plan lead), or None: before an
-    IDENT page names the listed pair, or after anything that refuses DRIVE for good. None leaves CarParams' value in force."""
+    """The steering delay to tell openpilot (STEER_ACTUATOR_DELAY), or None: before an IDENT page names the listed pair,
+    or after anything that refuses DRIVE for good. None leaves CarParams' value in force."""
     if self.firmware is None or self.permanent_fault:
       return None
-    return STEER_ACTUATOR_DELAY if self.plan_lead else LOOP_DELAY
+    return STEER_ACTUATOR_DELAY
 
   @property
   def eps_ready(self) -> bool:

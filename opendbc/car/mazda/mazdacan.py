@@ -57,6 +57,22 @@ def create_accel_request(packer, counter, accel, stopping=False, resume_unlatchi
   return packer.make_can_msg("CRZ_INFO", 0, values)  # the packer computes CHKSUM (mazda_checksum)
 
 
+def race_read_wave(n: int) -> float:
+  """The accel in the nth calibration request: a deceleration that moves by more than two of the PCM's echo
+  steps (1/31.75 m/s2) with every request, so an echo that stands still is a frame the PCM did not take."""
+  span = round((CarControllerParams.RACE_READ_ACCEL_MAX - CarControllerParams.RACE_READ_ACCEL_MIN) / CarControllerParams.RACE_READ_ACCEL_STEP)
+  k = n % (2 * span)
+  return CarControllerParams.RACE_READ_ACCEL_MAX - CarControllerParams.RACE_READ_ACCEL_STEP * (k if k <= span else 2 * span - k)
+
+
+def create_read_request(packer, counter, accel):
+  """openpilot's request for the panda to measure where the PCM reads CRZ_INFO (panda race_cal.h). ACC_ACTIVE
+  clear marks it: the panda uses it only on the frames a stopped car's radar sends with its cruise off, which
+  the PCM echoes and does not act on, and never as a command (mazda_race.h, mazda_race_build)."""
+  values = {**CRZ_INFO_IDLE, "COUNTER": counter % 16, "ACCEL_CMD": accel}
+  return packer.make_can_msg("CRZ_INFO", 0, values)
+
+
 def create_acc_command(packer, bus, counter, accel, *, long_active, acc_available,
                        brake_pressed=False, stopping=False, resume_unlatching=False):
   """Radar teardown: CRZ_INFO replaces the silenced radar's acceleration command and armed-idle state.

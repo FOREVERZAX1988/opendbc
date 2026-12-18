@@ -162,9 +162,11 @@ def car_control(enabled=None, long_active=True, lat_active=False, accel=0.5, tor
 
 
 def car_control_sp(handback=False, lead_d_rel=12.0, lead_v_rel=0.0, send_button=SendButtonState.none,
-                    mads_active=False, plan_accel=0.) -> structs.CarControlSP:
+                    mads_active=False, plan_accel=0., read_needed=False, read_measure=False) -> structs.CarControlSP:
   cc_sp = structs.CarControlSP()
   cc_sp.stockEcuHandBack = handback
+  cc_sp.raceReadNeeded = read_needed
+  cc_sp.raceReadMeasure = read_measure or read_needed  # as card sets them
   cc_sp.leadOne.dRel = lead_d_rel
   cc_sp.leadOne.vRel = lead_v_rel
   cc_sp.intelligentCruiseButtonManagement.sendButton = send_button
