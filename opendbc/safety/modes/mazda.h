@@ -179,7 +179,7 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
   }
   // Radar race: openpilot's CRZ_INFO and CRZ_CTRL never go out as sent. The race and shadow slots keep them, and
   // mazda_race_build / mazda_shadow_build take only the accel, the standstill bits and the lead from them, the accel
-  // only while controls are allowed (mazda_race_allowed).
+  // only while controls are allowed (mazda_race_allowed) or, of a request gone stale, to keep a stopped car stopped.
   if (safety_setup.mazda_radar_race && msg_matches(msg, MAZDA_CRZ_INFO, MAZDA_MAIN)) {
     const int accel = mazda_crz_info_accel(msg);
     // parked calibration: any request in range, since only frames the radar marks inactive race

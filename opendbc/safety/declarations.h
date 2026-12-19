@@ -221,6 +221,7 @@ typedef struct {
 } RxCheck;
 
 #define RACE_READS 4U
+#define RACE_KEEPS 2U
 
 // A stock frame the panda replaces by beating its sender to the next counter value. A safety mode
 // offers one through its race_slot hook, and its race_build hook turns the sender's frame and openpilot's last approved frame into the one
@@ -234,6 +235,9 @@ typedef struct {
 // where (read_us[0] is the read inside the burst). With echo_addr set, the receiver reports the value it took, and the
 // panda finds the read from the cycles whose frame was not taken (race_echo says whether a frame of ours was), then holds
 // the bus across that read instead.
+// A hold keeps every frame above hold_addr off the bus with the sender's. keep_addrs names frames on the bus a hold must
+// not hold back: one due ahead of it goes out first, the hold waiting for it as long as the read still comes after ours
+// (the panda's race_bus_hold.h).
 // The panda can also measure the read outright (its race_cal.h) on frames the receiver does not act on: race_idle says
 // whether the sender's frame is one, and openpilot's request for those is its own kind (the mode's tx rule).
 // A mode's slot is fixed when the mode is set, and checked then (safety.h race_slot_checked).
@@ -251,6 +255,7 @@ typedef struct {
   uint32_t echo_addr;      // the receiver's frame, same bus, that reports the value it took; 0: the read is never looked for
   uint8_t echo_byte;       // the byte of it that moves whenever the value it took does
   uint32_t read_us[RACE_READS];  // where the read can fall, this long before the beacon's start; [0] is inside the burst, 0 ends the list
+  uint32_t keep_addrs[RACE_KEEPS];  // standard IDs a hold waits for rather than hold back; 0 ends the list
   bool probe;              // the panda's calibration overrides are allowed (its 0xaa-0xac requests)
 } RaceSlot;
 
@@ -459,6 +464,8 @@ typedef struct {
   uint32_t mazda_angle_fb_ts;         // last 0x6B2 that allowed DRIVE
   uint32_t mazda_angle_meas_ts;       // last 0x082 with a good checksum
   uint32_t mazda_angle_speed_ts;      // last 0x202 ENGINE_DATA (angle mode)
+  uint32_t mazda_angle_fb_addr;       // the fast feedback ID of the current sequence (0x219 or 0x6B2; 0 = none)
+  uint32_t mazda_angle_fb_want;       // the fast feedback ID of the build the last good IDENT page named (0 = none yet)
   uint8_t mazda_angle_fb_counter;     // last good 0x6B2's counter
   uint8_t mazda_angle_fb_streak;      // unbroken 0x6B2 sequence up to it, counter 0 counting as one (max 2)
   bool mazda_angle_fb_skipped;       // the last good 0x6B2 came after one missed frame

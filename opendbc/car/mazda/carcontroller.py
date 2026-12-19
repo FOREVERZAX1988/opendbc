@@ -10,7 +10,7 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.mazda import eps_model, mazdacan
 from opendbc.car.mazda.angle import AngleSender
-from opendbc.car.mazda.longitudinal import AccelShaper, LeadIcon, StandstillHold
+from opendbc.car.mazda.longitudinal import AccelShaper, GasTapStop, LeadIcon, StandstillHold
 from opendbc.car.mazda.radar_session import RadarSessionManager, RadarSessionState
 from opendbc.car.mazda.values import CarControllerParams, Buttons, MazdaFlags, radar_race, radar_teardown
 
@@ -82,6 +82,7 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     self.long_counter = 0
     self.accel_shaper = AccelShaper(race=radar_race(CP))
     self.standstill_hold = StandstillHold(commit_stop=not radar_teardown(CP))
+    self.gas_tap_stop = GasTapStop()
     self.accel_last = 0.
     self.dash_steer_warning = DashSteerWarning()
     # Radar teardown (MazdaFlags.RADAR_TEARDOWN): the radar's UDS session and the frames that stand in for it.
@@ -367,13 +368,23 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     accel_req = CC.actuators.accel
     if CC.cruiseControl.override:
       accel_req = max(CC_SP.zoompilot.planAccel, min(CS.radar_accel, 0.))
-    on_radar = not long_active or CS.radar_hold
+    # A stop after a gas tap at a stop goes out at the stop command, through the radar's hold too (GasTapStop).
+    stopping = CC.actuators.longControlState == LongCtrlState.stopping
+    gas_tap_stop = self.gas_tap_stop.update(long_active, stopping, accel_req, CS.out.gasPressed, CS.out.vEgo,
+                                            CS.out.standstill, CS.friction_braking)
+    if gas_tap_stop:
+      accel_req = min(accel_req, self.CP.stopAccel)
+    # Until the DSC brakes again the request carries no stop bits: under STOPPING it took 0.6 to 2.6 s to start
+    # braking a car that was already rolling, and 0.35 s without (GAS_TAP_ARM_FRAMES). They go back in at
+    # stock's speed for them, with the brake on.
+    brake_first = self.gas_tap_stop.brake_first
+    on_radar = not long_active or (CS.radar_hold and not gas_tap_stop)
     if on_radar:
       # The PCM is on the radar's command; ours picks up from it.
       self.accel_last = float(np.clip(CS.radar_accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX)) \
                         if CS.radar_acc_active else 0.
     sm = self.standstill_hold
-    sm.update(long_active, CC.actuators.longControlState == LongCtrlState.stopping, CS.out.standstill,
+    sm.update(long_active, stopping or gas_tap_stop, CS.out.standstill,
               accel_req, CS.body_hold, gas_pressed=CS.out.gasPressed, v_ego=CS.out.vEgo,
               radar_hold=CS.radar_hold)
     accel = self.accel_shaper.update(long_active, accel_req, self.accel_last, sm, CS.out.standstill,
@@ -386,8 +397,11 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     if self.radar_race and self.frame % CarControllerParams.LEAD_STEP == 0:
       can_sends.append(mazdacan.create_lead_request(self.packer, lead_shown))
     if long_active and self.frame % CarControllerParams.LONG_STEP == 0:
-      can_sends.append(mazdacan.create_accel_request(self.packer, self.long_counter, accel, stopping=sm.stop_bits,
-                                                     resume_unlatching=sm.resume_unlatching))
+      # Under the radar's hold the panda takes our accel only with our stop bits beside it (mazda_race_build).
+      can_sends.append(mazdacan.create_accel_request(self.packer, self.long_counter, accel,
+                                                     stopping=sm.stop_bits or (gas_tap_stop and CS.radar_hold),
+                                                     resume_unlatching=sm.resume_unlatching and not brake_first,
+                                                     brake_first=brake_first))
       self.long_counter += 1
     elif CC_SP.raceReadMeasure and not CS.radar_acc_active and CS.out.standstill and self.frame % CarControllerParams.LONG_STEP == 0:
       can_sends.append(mazdacan.create_read_request(self.packer, self.long_counter, mazdacan.race_read_wave(self.race_read_requests)))

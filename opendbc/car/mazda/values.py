@@ -420,15 +420,18 @@ GAS_PRESSED_HOLD = 16
 # PW67-188K2-E with it by a user's report, no route yet. PX2G-188K2-F froze without the hold; with it, route
 # 21d103861daeed11/0000017f (45 s of race, 98.7 % ours) held a stale echo for 0.26 s braking at 4 m/s, which
 # tripped the race monitor, so it is not verified.
-# The PCM classes the race is verified on: PW8G, PW67, PXFG and the PX2 letter series (PX2G, PX2D, PX2H, ...; not the
+# PYKB-188K2-B (Mazda3): zoomlink fleet telemetry 2026-12-18, ~320 km raced with openpilot long, 1 race fault on
+# develop 71d7436709 (route 746d68cd4d5bdae0/00000150, a 5-frame echo of the radar's command), none since the
+# hold/read fixes; race test page 99.8 % ours, 0 radar frames lost in 40,735 cycles.
+# The PCM classes the race is verified on: PW8G, PW67, PXFG, PYKB and the PX2 letter series (PX2G, PX2D, PX2H, ...; not the
 # CX-9's PX23 / PX24). The race is offered on any read engine part (long_mode.race_offered), unverified outside these.
-RACE_PCM_PREFIXES = (b'PW8G-', b'PW67-', b'PXFG-')
+RACE_PCM_PREFIXES = (b'PW8G-', b'PW67-', b'PXFG-', b'PYKB-')
 # Engine parts the race is known not to work on (the PCM takes the radar's command or freezes): not offered there.
 RACE_DENIED_PCM_PREFIXES: tuple[bytes, ...] = ()
 
 
 def race_pcm(engine_fw: list[bytes]) -> bool:
-  """Every engine part reads as PW8G-*, PW67-*, PXFG-* or PX2<letter>-*: the race is verified on it."""
+  """Every engine part reads as PW8G-*, PW67-*, PXFG-*, PYKB-* or PX2<letter>-*: the race is verified on it."""
   def verified(fw: bytes) -> bool:
     return fw[4:5] == b'-' and (fw.startswith(RACE_PCM_PREFIXES) or (fw.startswith(b'PX2') and fw[3:4].isalpha()))
   return bool(engine_fw) and all(verified(fw) for fw in engine_fw)

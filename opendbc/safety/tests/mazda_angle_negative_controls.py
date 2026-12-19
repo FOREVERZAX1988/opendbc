@@ -94,7 +94,7 @@ MUTANTS = [
    "} else if (true) {\n        safety.mazda_angle_fb_ok = true;"),
   ("jump_drops_window", M, "        safety.mazda_angle_fb_ts = safety_ts;\n      } else {\n      }",
    "        safety.mazda_angle_fb_ts = safety_ts;\n      } else {\n        safety.mazda_angle_fb_ok = false;\n      }"),
-  ("gate_fb_age_layout1", M, "#define MAZDA_ANGLE_FB_MAX_AGE   36000U", "#define MAZDA_ANGLE_FB_MAX_AGE   50000U"),
+  ("gate_fb_age_layout1", M, "#define MAZDA_ANGLE_FB_MAX_AGE   48000U", "#define MAZDA_ANGLE_FB_MAX_AGE   50000U"),
   # telemetry layout 2: 0x6B3
   ("layout_ignored", M, "bool status_ok = (layout == MAZDA_ANGLE_LAYOUT) && (page <= MAZDA_ANGLE_PAGE_LAST);",
    "bool status_ok = ((layout == MAZDA_ANGLE_LAYOUT) || true) && (page <= MAZDA_ANGLE_PAGE_LAST);"),

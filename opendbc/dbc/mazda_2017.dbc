@@ -816,6 +816,18 @@ BO_ 1714 EPS_ANGLE_FB: 8 XXX
  SG_ CTR : 51|4@0+ (1,0) [0|15] "" XXX
  SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
 
+BO_ 537 EPS_ANGLE_FB_V52: 8 XXX
+ SG_ THETA : 7|16@0- (0.0625,0) [-2048|2047.9375] "deg" XXX
+ SG_ REF : 23|16@0- (0.1,0) [-3276.8|3276.7] "deg" XXX
+ SG_ RATE : 39|12@0- (0.498,0) [-1019.904|1019.406] "deg/s" XXX
+ SG_ RUNNING : 43|1@0+ (1,0) [0|1] "" XXX
+ SG_ REF_LATCHED : 42|1@0+ (1,0) [0|1] "" XXX
+ SG_ ARMED : 41|1@0+ (1,0) [0|1] "" XXX
+ SG_ FAULT : 40|1@0+ (1,0) [0|1] "" XXX
+ SG_ REASON : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CTR : 51|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
 BO_ 1715 EPS_ANGLE_STATUS: 8 XXX
  SG_ LAYOUT : 7|4@0+ (1,0) [0|15] "" XXX
  SG_ CTR : 3|4@0+ (1,0) [0|15] "" XXX
@@ -836,8 +848,8 @@ BO_ 1715 EPS_ANGLE_STATUS: 8 XXX
  SG_ D_PRE m2 : 43|12@0- (1,0) [-2048|2047] "" XXX
  SG_ MOTOR m3 : 39|16@0- (1,0) [-32768|32767] "" XXX
  SG_ SHAPER_CLAMP m3 : 48|1@0+ (1,0) [0|1] "" XXX
- SG_ TBAR m4 : 39|16@0- (1,0) [-32768|32767] "" XXX
- SG_ SEEDS m4 : 55|8@0+ (1,0) [0|255] "" XXX
+ SG_ TRIM m4 : 39|16@0- (0.000244140625,0) [-8|7.999755859375] "deg" XXX
+ SG_ TRIM_LEARN m4 : 48|1@0+ (1,0) [0|1] "" XXX
  SG_ SPD_BAD m5 : 39|1@0+ (1,0) [0|1] "" XXX
  SG_ SPD_SUBST m5 : 38|1@0+ (1,0) [0|1] "" XXX
  SG_ SPD_TARGET m5 : 35|10@0+ (0.5,0) [0|300] "kph" XXX
@@ -868,10 +880,11 @@ CM_ SG_ 1714 RUNNING "the EPS is steering (REASON 0)";
 CM_ SG_ 1714 ARMED "a DRIVE frame would be acted on now: a good STANDBY since the last exit, no latched fault, calibration valid. Layout 1 had CLAMP here";
 CM_ SG_ 1714 REASON "0 STEERING, 1 NO_REQUEST, 2 MODE_SWITCH_PENDING, 3 PROTOCOL, 4 JUMP, 5 STALE, 6 ANGLE_INVALID, 7 AUTHORITY_ZERO, 8 STOCK_INHIBIT, 9 ANGLE_MISMATCH, 10 CAL_INVALID, 11 SPEED_INVALID, 12 CALL_GAP (revision 2.4; always COUNTER 0, page IDENT, ARMED 0 since 2.5), 13 STATE_FAULT (revision 2.4)";
 CM_ SG_ 1714 COUNTER "0 on the first frames of a run (after power-up, a stock-mode tick or a call gap; one or more, never counted), then 1..15, next = c % 15 + 1";
-CM_ BO_ 1715 "EPS angle mode M1 status, layout 4, on the same EPS tick as 1714, paged on PAGE: LOOP, MOTOR, TBAR, LAW, LOOP, MOTOR, SPEED, IDENT; a run starts with one or more IDENT. CHECKSUM = ~(bytes 0-6 + 0x06 + 0xB3)";
+CM_ BO_ 537 "EPS angle mode M1 feedback from EPS build 0x14 (revision 3.2, V5.2): the 1714 frame moved to 0x219, below the radar race holds; same signals, but THETA is the trimmed angle (raw + k x TRIM, k = clip((kph - 40) / 15, 0, 1) on the EPS speed). CHECKSUM = ~(bytes 0-6 + 0x02 + 0x19)";
+CM_ BO_ 1715 "EPS angle mode M1 status, layout 4, on the same EPS tick as 1714, paged on PAGE: LOOP, MOTOR, LAW, LOOP, MOTOR, LAW, SPEED, IDENT (build 0x13); LOOP, MOTOR, LAW, TRIM, MOTOR, LAW, SPEED, IDENT (build 0x14); a run starts with one or more IDENT. CHECKSUM = ~(bytes 0-6 + 0x06 + 0xB3)";
 CM_ SG_ 1715 LAYOUT "telemetry layout, 4";
 CM_ SG_ 1715 COUNTER "same value as the 1714 of the same EPS tick";
-CM_ SG_ 1715 PAGE "0 IDENT, 1 LAW, 2 LOOP, 3 MOTOR, 4 TBAR, 5 SPEED";
+CM_ SG_ 1715 PAGE "0 IDENT, 1 LAW, 2 LOOP, 3 MOTOR, 4 TRIM (build 0x14 only; TBAR in layout 4 and before), 5 SPEED";
 CM_ SG_ 1715 SLOT "torque slot written this tick, native EPS sign (opposite of 0x082), for logging only";
 CM_ SG_ 1715 BUILD "EPS angle firmware build, 0x0C = revision 2.6.x, 0x0B = revision 2.5.4, 0x0A = revision 2.5.3, 0x09 = revision 2.5.2, 0x08 = revision 2.5.1, 0x07 = revision 2.5 (0x06 = revision 2.4, 0x05 = revision 2.3, 0x04 = revision 2.2, 0x03 = revision 2.1, 0x02 = revision 2)";
 CM_ SG_ 1715 AT_LIMIT "layout 5: the EPS is at its torque limit (demand saturated outward, or the stall term filling the gap to the limit); layout 4 had AUTH_CLIP here, 0 since revision 2.8";
@@ -881,8 +894,8 @@ CM_ SG_ 1715 I_TERM "integrator term, output units, sign of 0x082";
 CM_ SG_ 1715 D_PRE "loop output before saturation, output units, sign of 0x082";
 CM_ SG_ 1715 MOTOR "0xFFF850DE at cave entry, native EPS sign, output units";
 CM_ SG_ 1715 SHAPER_CLAMP "layout 4: the shaper is braking into, or sits on, the clamp edge (diagnostic only)";
-CM_ SG_ 1715 TBAR "-0xFFF8500C, sign of 0x082, 25.6 per 0x240 count";
-CM_ SG_ 1715 SEEDS "revision 2.5: low byte of the engage-seed routine's write count since its block was initialised (0 if it never seeded)";
+CM_ SG_ 1715 TRIM "build 0x14: the learned THETA trim, 0x082 minus the EPS raw angle, sign of 0x082, at most 1 deg either way";
+CM_ SG_ 1715 TRIM_LEARN "build 0x14: the tick that built this frame was a quiet learning tick (>= 55 km/h)";
 CM_ SG_ 1715 SPD_BAD "the EPS does not trust its speed this tick (0xFFF8A168): it gates to zero, reason 11";
 CM_ SG_ 1715 SPD_SUBST "SPD_BAD with the 100 km/h substitute in SPD_TARGET";
 CM_ SG_ 1715 SPD_TARGET "the EPS speed before its slew (0xFFF8A13A)";

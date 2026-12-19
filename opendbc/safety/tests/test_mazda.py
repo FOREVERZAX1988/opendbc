@@ -379,9 +379,11 @@ class TestMazdaEpsSafety(TestMazdaSafety):
         self._set_prev_torque(800)
         self.assertFalse(self._tx(self._torque_cmd_msg(801)))
 
-def race_accel_msg(packer, accel: float, active: bool = True, stopping: bool = False, resume: bool = False):
+def race_accel_msg(packer, accel: float, active: bool = True, stopping: bool = False, resume: bool = False,
+                   brake_first: bool = False):
   """openpilot's CRZ_INFO: only the accel request the race splices in."""
-  values = {"ACCEL_CMD": accel, "ACC_ACTIVE": active, "STOPPING": stopping, "STOPPING_2": stopping, "RESUME_UNLATCHING": resume}
+  values = {"ACCEL_CMD": accel, "ACC_ACTIVE": active, "STOPPING": stopping, "STOPPING_2": stopping or brake_first,
+            "RESUME_UNLATCHING": resume}
   return packer.make_can_msg_safety("CRZ_INFO", 0, values)
 
 
@@ -444,8 +446,9 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
   TX_MSGS = [[0x243, 0], [0x09d, 0], [0x440, 0], [0x21b, 0], [0x21c, 0]]
   SAFETY_PARAM = RACE
 
-  def _accel_msg(self, accel: float, active: bool = True, stopping: bool = False, resume: bool = False):
-    return race_accel_msg(self.packer, accel, active, stopping, resume)
+  def _accel_msg(self, accel: float, active: bool = True, stopping: bool = False, resume: bool = False,
+                 brake_first: bool = False):
+    return race_accel_msg(self.packer, accel, active, stopping, resume, brake_first)
 
   def _radar(self, **kwargs):
     return race_radar_msg(self.packer, **kwargs)
@@ -475,6 +478,8 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
     # the PCM's read: inside the burst (q = 19), or 4, 9 or 14 ms before 0xFD; CRZ_EVENTS reports what it took
     self.assertEqual((0x21f, 3), (slot.echo_addr, slot.echo_byte))
     self.assertEqual([19016, 4016, 9016, 14016], list(slot.read_us))
+    # a hold never pushes the PCM's CRZ_EVENTS or the DSC's answer to it behind the radar's frame
+    self.assertEqual([0x21f, 0x21e], list(slot.keep_addrs))
 
   def test_race_echo(self):
     # CRZ_EVENTS byte 3 is the accel the PCM stored, 1/31.75 m/s2 a bit from -4
@@ -661,6 +666,10 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
     self.assertFalse(check(hold_addr=0x21b << 18))            # the sender wins a tie
     self.assertFalse(check(hold_addr=1 << 29))                # not a CAN ID
     self.assertTrue(check(period_us=0, hold_addr=0x21b << 18))  # no hold, nothing to check
+    self.assertTrue(check(keep_addrs=[0, 0]))                  # nothing kept in its place
+    self.assertFalse(check(keep_addrs=[0x21b, 0]))            # the sender's own frame
+    self.assertFalse(check(keep_addrs=[0x21f, 0x219]))        # one the hold frames lose to: a hold never reaches it
+    self.assertFalse(check(keep_addrs=[0x21f, 0x800]))        # not a standard ID
     self.assertEqual(ffi.NULL, self.safety.check_race_slot(ffi.NULL))
 
   def _moving(self, moving):
@@ -731,7 +740,9 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
         built, out = self._build(make_msg(0, 0x21b, 8, dat), self._accel_msg(-1.0, stopping=True))
         self.assertTrue(built)
         if radar_holds:
-          # the radar's own hold stays the radar's, accel and all: an emergency would splice ours in
+          # the radar's own hold stays the radar's, accel and all, against a request that does not ask for the
+          # stop itself: an emergency would splice ours in
+          _, out = self._build(make_msg(0, 0x21b, 8, dat), self._accel_msg(-1.0))
           self.assertEqual(dat[0:6], out[0:6])
         else:
           # openpilot's accel and stop bits go in, which an emergency never takes
@@ -946,6 +957,89 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
         self.assertEqual(bytes(stock[0].data[0:6]), out[0:6])
         self.assertEqual(stock[0].data[6] & 0xF0, out[6] & 0xF0)
 
+  def test_a_stop_both_ask_for_takes_the_harder_accel(self):
+    # the radar starts its stop over from -0.24 after a gas tap; openpilot's stop command is already there
+    self._engage()
+    self._speed(0)
+    for kph in (0, 2.99, 3.3):
+      self._speed(kph)
+      stock = self._radar(accel=-0.24, ctr=2, stopping=True, stopping_2=True)
+      for op, expected in ((-1.0, -1024), (-0.1, round(-0.24 * 1024)), (0.0, round(-0.24 * 1024))):
+        with self.subTest(kph=kph, op=op):
+          built, out = self._build(stock, self._accel_msg(op, stopping=True))
+          self.assertTrue(built)
+          self.assertEqual(expected, self._accel_raw(out))
+          # the bits stay the radar's
+          self.assertEqual((True, True, False), self._stop_bits(out))
+          self.assertEqual(3, out[6] & 0xF)
+          self.assertEqual(crz_info_checksum(out), out[7])
+    self._speed(0)
+    # not without openpilot's own stop bits, a stale request, or one that accelerates
+    for op, age_us in ((self._accel_msg(-1.0), 0), (self._accel_msg(-1.0, stopping=True), 60000)):
+      _, out = self._build(stock, op, age_us=age_us)
+      self.assertEqual(round(-0.24 * 1024), self._accel_raw(out))
+    # and never harder than the radar against the driver's gas
+    self._press_gas()
+    _, out = self._build(stock, self._accel_msg(-1.0, stopping=True))
+    self.assertEqual(round(-0.24 * 1024), self._accel_raw(out))
+
+  def test_brake_first_takes_the_stop_bits_out_of_a_moving_cars_frame(self):
+    # the DSC, its brake released by a gas tap, is slow to start under STOPPING: openpilot asks to brake first
+    self._engage()
+    stock = self._radar(accel=-0.24, ctr=2, stopping=True, stopping_2=True)
+    op = self._accel_msg(-1.0, brake_first=True)
+    self._speed(2.5)
+    self._moving(True)
+    built, out = self._build(stock, op)
+    self.assertTrue(built)
+    self.assertEqual((False, False, False), self._stop_bits(out))
+    self.assertEqual(-1024, self._accel_raw(out))
+    self.assertEqual(3, out[6] & 0xF)
+    self.assertEqual(crz_info_checksum(out), out[7])
+    # everything else is the radar's
+    self.assertEqual(bytes(stock[0].data[0:2]), out[0:2])
+    self.assertEqual(stock[0].data[5] & 0xFB, out[5])
+    # the radar's harder request stays
+    _, out = self._build(self._radar(accel=-1.5, stopping=True), op)
+    self.assertEqual(-1536, self._accel_raw(out))
+    self.assertEqual((False, False, False), self._stop_bits(out))
+    # with no hold of the radar's it is a request without stop bits
+    _, out = self._build(self._radar(accel=0.5), op)
+    self.assertEqual(-1024, self._accel_raw(out))
+    self.assertEqual((False, False, False), self._stop_bits(out))
+
+  def test_brake_first_leaves_the_radars_hold_its_bits(self):
+    self._engage()
+    stock = self._radar(accel=-0.24, ctr=2, stopping=True, stopping_2=True)
+    # stopped: the hold keeps its bits, with the harder accel
+    self._speed(0)
+    self._moving(False)
+    _, out = self._build(stock, self._accel_msg(-1.0, brake_first=True))
+    self.assertEqual((True, True, False), self._stop_bits(out))
+    self.assertEqual(-1024, self._accel_raw(out))
+    self._speed(2.5)
+    self._moving(True)
+    # a request that does not brake, a stale one, and the driver's gas
+    for op, age_us in ((self._accel_msg(0.0, brake_first=True), 0), (self._accel_msg(0.3, brake_first=True), 0),
+                       (self._accel_msg(-1.0, brake_first=True), 60000)):
+      _, out = self._build(stock, op, age_us=age_us)
+      self.assertEqual((True, True, False), self._stop_bits(out))
+      self.assertEqual(round(-0.24 * 1024), self._accel_raw(out))
+    self._press_gas()
+    _, out = self._build(stock, self._accel_msg(-1.0, brake_first=True))
+    self.assertEqual((True, True, False), self._stop_bits(out))
+    self.assertEqual(round(-0.24 * 1024), self._accel_raw(out))
+
+  def test_brake_first_never_touches_an_emergency(self):
+    self._engage()
+    self._speed(2.5)
+    self._moving(True)
+    for bits in RADAR_EMERGENCY_BITS:
+      stock = self._emergency(bits, accel=-0.24, stopping=True)
+      _, out = self._build(stock, self._accel_msg(-1.0, brake_first=True))
+      self.assertEqual(stock[0].data[5], out[5], bits)
+      self.assertEqual(stock[0].data[6] & 0xF0, out[6] & 0xF0, bits)
+
   def test_the_radars_release_pulse_is_kept_only_for_a_launch(self):
     # openpilot is launching: the pulse is the radar's answer to our release, keep it whole
     self._engage()
@@ -1005,6 +1099,7 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
     self.assertEqual((False, False, False), self._stop_bits(out))
 
   def test_the_hand_back_ends_with_the_radar_or_a_disengage(self):
+    # moving, the radar's own command has the car from there: stock cruise, as its driver set it
     cases = {
       "radar_idle": dict(stock=dict(active=False)),
       "not_allowed": dict(allowed=False),
@@ -1012,8 +1107,64 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
     for name, case in cases.items():
       with self.subTest(case=name):
         self.setUp()
+        self._moving(True)
         self.safety.set_controls_allowed(case.get("allowed", True))
         self.assertFalse(self._build(self._radar(**case.get("stock", {})), self._accel_msg(-1.0), age_us=60000)[0])
+
+  def test_the_hand_back_at_a_standstill_outlasts_controls(self):
+    # openpilot died, or disengaged on a fault, holding a stop the radar did not plan. The heartbeat ends controls
+    # three seconds on with the radar still in ACC, asking to go: that never reaches the PCM for controls ending
+    self._engage()
+    self._speed(0)
+    self.assertTrue(self._build(self._radar(accel=1.9), self._accel_msg(-1.0), age_us=60000)[0])
+    self.safety.set_controls_allowed(False)
+    for op_accel, expected in ((0.5, -614), (-0.3, -614), (-1.0, -1024)):
+      for radar in (dict(accel=1.9), dict(accel=1.9, resume=True)):
+        with self.subTest(op=op_accel, radar=radar):
+          built, out = self._build(self._radar(ctr=5, **radar), self._accel_msg(op_accel), age_us=3000000)
+          self.assertTrue(built)
+          self.assertEqual(expected, self._accel_raw(out))
+          self.assertEqual((True, True, False), self._stop_bits(out))
+          self.assertEqual(6, out[6] & 0xF)
+          self.assertEqual(crz_info_checksum(out), out[7])
+    # the radar's own hold stays the radar's, as with controls
+    stock = self._radar(accel=-1.5, ctr=2, stopping=True)
+    built, out = self._build(stock, self._accel_msg(-0.5), age_us=3000000)
+    self.assertTrue(built)
+    self.assertEqual(bytes(stock[0].data[0:6]), out[0:6])
+
+  def test_the_standstill_hand_back_without_controls_ends_with_the_driver_or_the_radar(self):
+    self._engage()
+    self._speed(0)
+    self.safety.set_controls_allowed(False)
+    stale = dict(age_us=3000000)
+    self.assertTrue(self._build(self._radar(accel=1.9), self._accel_msg(-1.0), **stale)[0])
+    # the brake or a cancel takes the radar out of ACC
+    self.assertFalse(self._build(self._radar(accel=1.9, active=False), self._accel_msg(-1.0), **stale)[0])
+    # the gas: no hold bits against it, no more braking than the radar's, and the race is over once the car moves
+    self._press_gas()
+    built, out = self._build(self._radar(accel=1.9), self._accel_msg(-1.0), **stale)
+    self.assertTrue(built)
+    self.assertEqual(0, self._accel_raw(out))
+    self.assertEqual((False, False, False), self._stop_bits(out))
+    self._moving(True)
+    self.assertFalse(self._build(self._radar(accel=1.9), self._accel_msg(-1.0), **stale)[0])
+
+  def test_no_race_starts_without_controls(self):
+    # only an unbroken race is handed back: the panda offers a request past 60 ms to no other (race.h), and a
+    # younger one never races without controls, stopped or not
+    self.safety.set_controls_allowed(False)
+    for moving in (True, False):
+      self._moving(moving)
+      for age_us in (0, 59999):
+        for op_accel in (0., -1.0):  # 0 is the one request the tx hook lets through without controls
+          with self.subTest(moving=moving, age_us=age_us, op=op_accel):
+            self.assertFalse(self._build(self._radar(accel=1.9), self._accel_msg(op_accel), age_us=age_us)[0])
+    self._moving(True)
+    for age_us in (60000, 999999, 3000000):
+      self.assertFalse(self._build(self._radar(accel=1.9), self._accel_msg(-1.0), age_us=age_us)[0])
+    # nor an emergency's frame, moving
+    self.assertFalse(self._build(self._emergency("full_aeb"), self._accel_msg(-1.0), age_us=60000)[0])
 
   def test_radar_crz_info_is_checked(self):
     good = self._radar(ctr=0)
@@ -1029,12 +1180,16 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
       self._rx(self._radar())
     self.assertFalse(self.safety.get_relay_malfunction())
 
-  def test_stopping_2_alone_asks_for_the_hold(self):
+  def test_stopping_asks_for_the_hold_and_stopping_2_alone_to_brake_first(self):
     self._engage()
     self._speed(0)
-    msg = self.packer.make_can_msg_safety("CRZ_INFO", 0, {"ACCEL_CMD": -1.0, "ACC_ACTIVE": 1, "STOPPING_2": 1})
+    msg = self.packer.make_can_msg_safety("CRZ_INFO", 0, {"ACCEL_CMD": -1.0, "ACC_ACTIVE": 1, "STOPPING": 1})
     _, out = self._build(self._radar(accel=1.9), msg)
     self.assertEqual((True, True, False), self._stop_bits(out))
+    msg = self.packer.make_can_msg_safety("CRZ_INFO", 0, {"ACCEL_CMD": -1.0, "ACC_ACTIVE": 1, "STOPPING_2": 1})
+    _, out = self._build(self._radar(accel=1.9), msg)
+    self.assertEqual((False, False, False), self._stop_bits(out))
+    self.assertEqual(-1024, self._accel_raw(out))
 
   def test_a_malformed_request_never_races(self):
     self._engage()
@@ -1090,6 +1245,7 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
               "hold_after_us", "hold_lead_us", "echo_addr", "echo_byte")
     self.assertEqual([getattr(plain, f) for f in fields], [getattr(slot, f) for f in fields])
     self.assertEqual(list(plain.read_us), list(slot.read_us))
+    self.assertEqual(list(plain.keep_addrs), list(slot.keep_addrs))
 
   def test_probe_needs_the_race(self):
     for param in (MazdaSafetyFlags.RACE_PROBE, MazdaSafetyFlags.EPS_HW | MazdaSafetyFlags.RACE_PROBE,

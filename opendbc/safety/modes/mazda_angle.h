@@ -4,11 +4,17 @@
 #include "opendbc/safety/modes/mazda_common.h"
 
 // Mazda angle EPS (MAZDA_PARAM_ANGLE): a modified EPS firmware that takes M1 angle frames on 0x243
-// and reports its state in 0x6B2/0x6B3. Nothing here runs without the flag.
+// and reports its state in a fast feedback frame (0x219 from build 0x14, 0x6B2 on 0x13) and 0x6B3. Nothing here runs
+// without the flag.
 
 #define MAZDA_STEER         0x082U  // steering angle sensor
 #define MAZDA_WHEEL_SPEEDS  0x215U  // the angle configs' second speed source
-#define MAZDA_ANGLE_FB      0x6B2U  // the angle EPS's feedback
+// The angle EPS's fast feedback, by build (the IDENT page's BUILD): revision 3.2 (MAZDA_ANGLE_BUILD) sends it on 0x219, a
+// standard ID below the radar race's holds (base 0x21A) and their backlog, which kept 0x6B2 off the bus for 40-50 ms;
+// 3.1 (MAZDA_ANGLE_BUILD_PREV) on 0x6B2. Same layout and checksum rule (the checksum covers the ID). A frame on the other
+// build's ID counts for nothing once an IDENT page names the build.
+#define MAZDA_ANGLE_FB      0x219U  // the angle EPS's feedback, build MAZDA_ANGLE_BUILD
+#define MAZDA_ANGLE_FB_PREV 0x6B2U  // the angle EPS's feedback, build MAZDA_ANGLE_BUILD_PREV
 #define MAZDA_ANGLE_STATUS  0x6B3U  // the angle EPS's layout, build and loop status, paged
 
 // The M1 angle frame on 0x243 (zoompilot-research eps_angle/spec22/protocol_m1.md, opendbc car/mazda/angle.py)
@@ -17,8 +23,10 @@
 #define MAZDA_ANGLE_MODE_STANDBY 1U
 #define MAZDA_ANGLE_MODE_DRIVE   2U
 #define MAZDA_ANGLE_MAX          4700    // 0.1 deg: the EPS's absolute cap
-// DRIVE needs a fresh 0x6B2 no older than three of its periods (3 x 12 ms) and a 0x082 (every 15 ms)
-#define MAZDA_ANGLE_FB_MAX_AGE   36000U  // us
+// DRIVE needs a fresh 0x6B2 no older than four of its periods (4 x 12 ms) and a 0x082 (every 15 ms). Three would
+// do on a quiet bus, but the radar race's bus holds can delay 0x6B2, the lowest-priority ID, a couple of ms past
+// three periods (37.8 ms worst over 12,888 holds, drive 00000202). The EPS drops a stale command after 100 ms.
+#define MAZDA_ANGLE_FB_MAX_AGE   48000U  // us
 #define MAZDA_ANGLE_MEAS_MAX_AGE 50000U  // us
 // 0x202 ENGINE_DATA is the EPS's speed source as well as the panda's (spec22 ERRATA E4): if it stops, both hold the
 // last speed, the EPS for about 1 s, the generic rx check for 1-2 s. 100 Hz, so 50 ms is five periods: one or two
@@ -52,11 +60,14 @@
 #define MAZDA_ANGLE_REASON_CAL_INVALID 10U
 
 // The EPS firmware DRIVE is allowed with, as the (BUILD, CAL_ID) pair from the IDENT page (car/mazda/angle.py BUILD_ID /
-// CAL_ID, checked by test). CAL_ID is the calibration block's CRC, so the pair pins the code and the tune; any other build
-// or block is refused. One pair: every car runs the current firmware (owner, 2026-12-11), 0x13 (revision 3.1) with
-// cal_target_r9c. Every earlier build (0x10 to 0x12) is refused; the v4 bridge (0x11) was removed on 2026-12-16.
-#define MAZDA_ANGLE_BUILD   0x13U
-#define MAZDA_ANGLE_CAL_ID  0xFA90U  // cal_target_r9c, calibration v12
+// BUILDS / CAL_ID, checked by test). CAL_ID is the calibration block's CRC, so the pair pins the code and the tune; any
+// other build or block is refused. Every car runs the current firmware (owner, 2026-12-11), 0x14 (revision 3.2) with
+// cal_target_r9c; 0x13 (revision 3.1) with the same block is listed too while cars move to it (3.2 moves the fast
+// feedback frame's ID and adds the THETA trim page; same layout and calibration, and nothing here reads THETA). Every
+// earlier build (0x10 to 0x12) is refused; the v4 bridge (0x11) was removed on 2026-12-16.
+#define MAZDA_ANGLE_BUILD       0x14U
+#define MAZDA_ANGLE_BUILD_PREV  0x13U
+#define MAZDA_ANGLE_CAL_ID      0xFA90U  // cal_target_r9c, calibration v12
 
 // 0x082 checksum (byte 4) over the 15-bit angle and the counter, matched on every frame of a drive
 static bool mazda_steer_checksum_valid(const CANPacket_t *msg) {
@@ -65,12 +76,12 @@ static bool mazda_steer_checksum_valid(const CANPacket_t *msg) {
   return ((~sum) & 0xFFU) == (uint32_t)msg->data[4];
 }
 
-// the last fresh 0x6B2 is no older than MAZDA_ANGLE_FB_MAX_AGE
+// the last fresh fast feedback frame is no older than MAZDA_ANGLE_FB_MAX_AGE
 static bool mazda_angle_fb_window_open(void) {
   return safety.mazda_angle_fb_ok && (safety_get_ts_elapsed(safety_ts, safety.mazda_angle_fb_ts) <= MAZDA_ANGLE_FB_MAX_AGE);
 }
 
-// 0x6B2 / 0x6B3 checksum: ~(bytes 0-6 + both address bytes)
+// fast feedback / 0x6B3 checksum: ~(bytes 0-6 + both address bytes), so a frame checks only on its own ID
 static bool mazda_angle_fb_checksum_valid(const CANPacket_t *msg) {
   uint32_t sum = (msg->addr >> 8) + (msg->addr & 0xFFU);
   for (int i = 0; i < 7; i++) {
@@ -79,8 +90,23 @@ static bool mazda_angle_fb_checksum_valid(const CANPacket_t *msg) {
   return ((~sum) & 0xFFU) == (uint32_t)msg->data[7];
 }
 
+// the fast feedback ID a listed build sends on
+static uint32_t mazda_angle_fb_addr_of(uint8_t build) {
+  return (build == MAZDA_ANGLE_BUILD_PREV) ? MAZDA_ANGLE_FB_PREV : MAZDA_ANGLE_FB;
+}
+
+// the feedback sequence starts over: nothing before this counts
+static void mazda_angle_fb_restart(uint32_t addr) {
+  safety.mazda_angle_fb_addr = addr;
+  safety.mazda_angle_fb_ok = false;
+  safety.mazda_angle_fb_streak = 0U;
+  safety.mazda_angle_fb_skipped = false;
+  safety.mazda_angle_fb_counter_seen = false;
+}
+
 static bool mazda_angle_firmware_known(uint8_t layout, uint8_t build, uint16_t cal_id) {
-  return (layout == MAZDA_ANGLE_LAYOUT) && (build == MAZDA_ANGLE_BUILD) && (cal_id == MAZDA_ANGLE_CAL_ID);
+  return (layout == MAZDA_ANGLE_LAYOUT) && ((build == MAZDA_ANGLE_BUILD) || (build == MAZDA_ANGLE_BUILD_PREV)) &&
+         (cal_id == MAZDA_ANGLE_CAL_ID);
 }
 
 // The angle EPS's telemetry. Not an rx check: it exists only while the EPS is in angle mode on the
@@ -96,7 +122,15 @@ static void mazda_angle_rx_unchecked(const CANPacket_t *msg) {
   }
   if (safety_setup.mazda_angle && (msg->bus == (unsigned char)MAZDA_MAIN) && (GET_LEN(msg) == 8U) &&
       mazda_angle_fb_checksum_valid(msg)) {
-    if (msg->addr == MAZDA_ANGLE_FB) {
+    // Either build's fast feedback ID, but once an IDENT page has named the build only that build's (0 = none yet). One
+    // sequence at a time: a frame on the other ID starts it over, and so does an IDENT page whose build's ID is not the
+    // sequence's, so freshness never rests on a frame from the wrong ID for the build that DRIVE is allowed with. A car
+    // on build 0x13 sees only 0x6B2, so this changes nothing for it.
+    const bool fb_id = (msg->addr == MAZDA_ANGLE_FB) || (msg->addr == MAZDA_ANGLE_FB_PREV);
+    if (fb_id && ((safety.mazda_angle_fb_want == 0U) || (msg->addr == safety.mazda_angle_fb_want))) {
+      if (msg->addr != safety.mazda_angle_fb_addr) {
+        mazda_angle_fb_restart(msg->addr);
+      }
       const uint8_t counter = msg->data[6] & 0xFU;
       const bool fault = GET_BIT(msg, 40U);
       const bool armed = GET_BIT(msg, 41U);
@@ -133,7 +167,7 @@ static void mazda_angle_rx_unchecked(const CANPacket_t *msg) {
       // The receiver contract: DRIVE rests on the latest fresh frame (far enough into an unbroken sequence) and
       // its flags. A counter 0 drops it, and so does any good frame with ARMED 0, REF_LATCHED 0 or FAULT 1, in
       // sequence or not (the contract names ARMED 0 only). A frame out of sequence with its flags right adds no
-      // freshness and takes none away: the last fresh frame keeps its 36 ms.
+      // freshness and takes none away: the last fresh frame keeps its 48 ms.
       if ((counter == MAZDA_ANGLE_CTR_RESTART) || !armed || !ref_latched || fault) {
         safety.mazda_angle_fb_ok = false;
       } else if (safety.mazda_angle_fb_streak >= MAZDA_ANGLE_FB_STREAK) {
@@ -160,6 +194,10 @@ static void mazda_angle_rx_unchecked(const CANPacket_t *msg) {
         safety.mazda_angle_build_bad = true;
       } else if (ident) {
         safety.mazda_angle_build_ok = true;
+        safety.mazda_angle_fb_want = mazda_angle_fb_addr_of(msg->data[4]);
+        if (safety.mazda_angle_fb_addr != safety.mazda_angle_fb_want) {
+          mazda_angle_fb_restart(0U);
+        }
       } else {
       }
     }
@@ -187,7 +225,7 @@ static void mazda_angle_rx(const CANPacket_t *msg) {
   }
 }
 
-// DRIVE may be sent: a fresh 0x6B2 with ARMED, REF_LATCHED and no FAULT from a build this mode speaks, a fresh angle and a fresh speed
+// DRIVE may be sent: a fresh fast feedback frame with ARMED, REF_LATCHED and no FAULT from a build this mode speaks, a fresh angle and a fresh speed
 static bool mazda_angle_drive_ready(void) {
   const bool fb_fresh = mazda_angle_fb_window_open();
   const bool meas_fresh = safety.mazda_angle_meas_seen &&

@@ -405,6 +405,13 @@ static const RaceSlot *race_slot_checked(const RaceSlot *slot) {
   if ((slot != NULL) && ((slot->period_us == 0U) ||
       ((slot->beacon_addr <= (slot->hold_addr >> 18U)) && ((slot->hold_addr >> 18U) < slot->addr)))) {
     checked = slot;
+    // a frame kept in its place is a standard one other than the sender's, and one a hold would hold back
+    for (uint32_t i = 0U; (checked != NULL) && (i < RACE_KEEPS); i++) {
+      uint32_t keep = slot->keep_addrs[i];
+      if ((keep != 0U) && ((keep > 0x7FFU) || (keep == slot->addr) || (keep <= (slot->hold_addr >> 18U)))) {
+        checked = NULL;
+      }
+    }
   }
   return checked;
 }

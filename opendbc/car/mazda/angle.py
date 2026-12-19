@@ -51,8 +51,13 @@ TARGET_MIN = -(1 << 13)   # signed 14 bit, 0.1 deg
 TARGET_MAX = (1 << 13) - 1
 DEG_TO_CAN = 10
 
-# ---- 0x6B2 / 0x6B3 (protocol_m1.md section 3) ----
-FB_FAST_ADDR = 0x6B2
+# ---- the fast feedback frame and 0x6B3 (protocol_m1.md section 3) ----
+# v5.2 (revision 3.2) sends the fast frame on 0x219, a standard ID below the radar race's holds (extended, base 0x21A)
+# and the backlog that drains after them, which kept v5.1's 0x6B2 (the lowest-priority ID on the bus) off it for 40-50 ms.
+# Same layout; the checksum covers the ID, so a frame checks only on the ID it was built for. FB_FAST_ADDRS below says
+# which build sends on which; the names keep "0x6B2" for the fast frame wherever the ID does not matter.
+FB_FAST_ADDR = 0x219        # v5.2
+FB_FAST_ADDR_PREV = 0x6B2   # v5.1
 FB_SLOW_ADDR = 0x6B3
 # The EPS firmware angle mode runs on, as the (BUILD, CAL_ID) pair the 0x6B3 IDENT page reports (mazda_angle.h
 # mazda_angle_firmware_known, the same pair, checked by test). CAL_ID is the CRC-16/CCITT-FALSE of the calibration block
@@ -63,14 +68,20 @@ FB_SLOW_ADDR = 0x6B3
 # eps_flash keeps their release lines to recognise and update them. A new firmware is a new pair here and in mazda_angle.h, in
 # the same change. v3 (0x10), v4 (0x11) and v5 (0x12) share one calibration block (0x13B7), so its id alone does not
 # tell them apart: the build is checked with it. v5.1 only (owner, 2026-12-16): the v4 bridge is gone, and an older EPS,
-# v4 on its layout 4 included, gets BUILD_OLD: update the EPS.
+# v4 on its layout 4 included, gets BUILD_OLD: update the EPS. v5.2 (0x14, revision 3.2) moves the fast frame
+# (0x6B2 -> 0x219) and adds the THETA trim (page TRIM in the second LOOP slot, PAGE_CYCLES; THETA trimmed at speed): its
+# layout number and calibration are v5.1's, so both builds are listed with cal_target_r9c while cars move to v5.2, each on
+# its own ID (FB_FAST_ADDRS) and page cadence. BUILDS is that list; BUILD_ID the newest.
 # The EPS checks itself: its tracking self-check ends steering with REASON 15 TRACK_FAULT (the first trip of a power cycle
 # clears on a STANDBY, from the second the fault holds until power-off), and it owns the driver override (the hand-over
 # latch, REASON 7 / LAW_LATCHED, from stock's exit counter). A run starts only with |THETA - 0x082| within its latch
 # tolerance: otherwise REASON 6 ANGLE_INVALID, not latched, tried again every tick (ENGAGE_ACCEPT_S).
-BUILD_ID = 0x13           # v5.1, revision 3.1
+BUILD_ID = 0x14           # v5.2, revision 3.2
+BUILDS = (0x13, BUILD_ID)  # v5.1 and v5.2: one layout, one calibration
 CAL_ID = 0xFA90           # cal_target_r9c as calibration v12, the spec's serialiser's
-FIRMWARES = {(BUILD_ID, CAL_ID): "cal_target_r9c"}
+FIRMWARES = {(b, CAL_ID): "cal_target_r9c" for b in BUILDS}
+FB_FAST_ADDRS = {0x13: FB_FAST_ADDR_PREV, BUILD_ID: FB_FAST_ADDR}   # the fast frame's ID, by build (mazda_angle.h)
+FB_ADDRS = (*sorted(set(FB_FAST_ADDRS.values())), FB_SLOW_ADDR)    # every ID the interface feeds AngleFeedback
 LAYOUT_VERSION = 5        # telemetry layout, every 0x6B3 byte 0 [7:4] (5: byte 1 bit 3 AT_LIMIT)
 LAYOUTS_NAMING_BUILD = (4, LAYOUT_VERSION)   # IDENT pages whose BUILD names an older or newer EPS for the alert (4: v3/v4)
 CTR_RESTART = 0           # both counters: the first frame of a run, never inside one
@@ -82,7 +93,9 @@ class Page(IntEnum):
   LAW = 1                 # AUTH, LAW_LATCHED, SEEDS, DRIVER
   LOOP = 2                # I_TERM, D_PRE
   MOTOR = 3               # MOTOR (0xFFF850DE), SHAPER_CLAMP, HANDS, DRV_OPPOSE, ASSIST
-  TBAR = 4                # not sent by this firmware: a protocol error
+  # v5.2 (0x14): TRIM, LEARN (THETA trim). The id was TBAR's (layout 4 and before), which 0x13 never sends: on 0x13 it is
+  # still a protocol error (PAGE_CYCLES)
+  TRIM = 4
   SPEED = 5               # SPEED_BAD, SUBST, SPD_TARGET, SPD_USED (layout 3)
 
 
@@ -186,15 +199,24 @@ ANGLE_MODEL_PLATFORM = "MAZDA_CX5_2022"
 # starts from it (openpilot sunnypilot/livedelay).
 STEER_ACTUATOR_DELAY = 0.18
 
-# The 0x6B3 page cadence (spec27 PAGE_SEQ; the run's counter-0 frames are IDENT, then the cycle from its start; one 0x6B3
-# every FB_FRAME_S): LOOP / MOTOR / LAW twice a cycle, SPEED and IDENT once. No TBAR page: one is a protocol error.
+# The 0x6B3 page cadence, by build (spec27 PAGE_SEQ; the run's counter-0 frames are IDENT, so the build is known before
+# any other page, then the cycle from its start; one 0x6B3 every FB_FRAME_S). 0x13: LOOP / MOTOR / LAW twice a cycle, SPEED
+# and IDENT once, no page 4. 0x14: TRIM takes the second LOOP slot, so LOOP, SPEED, TRIM and IDENT come every 96 ms, MOTOR
+# and LAW every 48 ms. A page not in the build's cadence is a protocol error.
 FB_FRAME_S = 0.012
-PAGE_CYCLE = (Page.LOOP, Page.MOTOR, Page.LAW, Page.LOOP, Page.MOTOR, Page.LAW, Page.SPEED, Page.IDENT)
+PAGE_CYCLES = {
+  0x13: (Page.LOOP, Page.MOTOR, Page.LAW, Page.LOOP, Page.MOTOR, Page.LAW, Page.SPEED, Page.IDENT),
+  BUILD_ID: (Page.LOOP, Page.MOTOR, Page.LAW, Page.TRIM, Page.MOTOR, Page.LAW, Page.SPEED, Page.IDENT),
+}
+PAGE_CYCLE = PAGE_CYCLES[BUILD_ID]
+# before an IDENT page names the build (a run joined late), a page in either cadence passes; the next IDENT decides
+PAGES_ANY_BUILD = frozenset(p for cycle in PAGE_CYCLES.values() for p in cycle)
 
 
-def page_period_s(page: Page) -> float:
-  """How often a page comes (the SPEED page: every 96 ms)."""
-  return len(PAGE_CYCLE) * FB_FRAME_S / PAGE_CYCLE.count(page)
+def page_period_s(page: Page, build: int = BUILD_ID) -> float:
+  """How often a page comes on a build (the SPEED page: every 96 ms; LOOP: 48 ms on 0x13, 96 ms on 0x14)."""
+  cycle = PAGE_CYCLES[build]
+  return len(cycle) * FB_FRAME_S / cycle.count(page)
 # A latched EPS fault (any 0x6B2 with FAULT, or REASON 15 TRACK_FAULT: the EPS has ended
 # steering itself and clears it only on a STANDBY): no DRIVE and steerFaultTemporary for this long after the last such
 # frame, then STANDBY re-arms the EPS and DRIVE comes back as after any engage (the "existing block time" of the 2.8
@@ -218,11 +240,11 @@ MIN_STEER_SPEED = 0.
 
 # ---- timing ----
 # The car side's age limit on the latest fresh 0x6B2, in host time (the CAN batch times card gets). The
-# panda enforces the spec's three 0x6B2 periods (36 ms, MAZDA_ANGLE_FB_MAX_AGE) on its own MCU clock, at
-# RX interrupt and TX hook, so host delivery jitter cannot reach it. Host-side delivery jitters by up to
-# 43 ms on a comma device (honda_review RESPONSE 5), where a 32 ms window tripped 5-26 times a minute; so
-# this side only keeps DRIVE off when telemetry has really stopped and leaves the 36 ms to the panda. A
-# DRIVE the panda refuses in between ends DRIVE here too (drive_rejected).
+# panda enforces four 0x6B2 periods (48 ms, MAZDA_ANGLE_FB_MAX_AGE: the spec's three, plus one for the radar
+# race's bus holds) on its own MCU clock, at RX interrupt and TX hook, so host delivery jitter cannot reach it.
+# Host-side delivery jitters by up to 43 ms on a comma device (honda_review RESPONSE 5), where a 32 ms window
+# tripped 5-26 times a minute; so this side only keeps DRIVE off when telemetry has really stopped and leaves
+# the 48 ms to the panda. A DRIVE the panda refuses in between ends DRIVE here too (drive_rejected).
 FB_HOST_MAX_AGE_S = 0.1
 FB_STREAK = 2               # continuous 0x6B2 a fresh one needs after a jump; counter 0 counts as the first
 STANDBY_HOLD_FRAMES = 5     # STANDBY frames with ARMED and NO_REQUEST before any DRIVE: an extra on top of ARMED
@@ -277,6 +299,13 @@ AT_LIMIT_FRAMES = 25
 OFFSET_N = 100
 OFFSET_STILL_DEG_S = 2.
 OFFSET_WARN_DEG = 0.3
+# THETA trim (page TRIM, 0x14): 0x082 minus the EPS's raw angle, learned on quiet ticks at >= 55 km/h, |TRIM| <= TRIM_MAX
+# (1.0 deg). On 0x14 the fast frame's THETA is the trimmed angle, raw + k(v) x TRIM with k = clip((kph - 40) / 15, 0, 1) on the
+# EPS's speed, so offset_check trends to 0 at speed there. Logs only. LEARN (byte 6 bit 0) counts for TRIM_LEARN_AGE_S
+# after its page: two TRIM periods plus host delivery jitter, so it goes False when telemetry stops.
+TRIM_SCALE = 4096         # counts per deg
+TRIM_MAX = 4096
+TRIM_LEARN_AGE_S = 0.25
 
 
 def get_safety_CP():
@@ -350,7 +379,8 @@ def _s12(x: int) -> int:
 
 
 def decode_fast(dat: bytes | bytearray) -> dict:
-  """0x6B2, layout 5 (protocol_m1.md 3.1; unchanged since layout 2)."""
+  """The fast frame, layout 5 (protocol_m1.md 3.1; unchanged since layout 2). THETA is the EPS's raw angle on 0x13 and its
+  trimmed angle on 0x14 (raw below 40 km/h, raw + TRIM from 55 km/h: TRIM_SCALE)."""
   theta = int.from_bytes(dat[0:2], "big", signed=True)
   ref = int.from_bytes(dat[2:4], "big", signed=True)
   rate = _s12((dat[4] << 4) | (dat[5] >> 4))
@@ -366,8 +396,7 @@ def decode_slow(dat: bytes | bytearray) -> dict:
   engage-seed routine's write count). Page MOTOR byte 6: HANDS (bits 2:1) 3 while latched and 0 otherwise, DRV_OPPOSE
   (bit 3: counter-torque against the direction of travel, or any torque on a straight), bits 4-5 reserved 0, ASSIST (bit 6:
   the driver helping in the direction of travel); all of it for logs, nothing acts on it beyond the soft cue. AT_LIMIT
-  (layout 5) is the EPS at its torque limit. No TBAR page
-  (PAGE_CYCLE)."""
+  (layout 5) is the EPS at its torque limit. Page TRIM (0x14 only, PAGE_CYCLES): TRIM in deg (0x082 sign), LEARN."""
   page = dat[1] >> 5
   d = {"layout": dat[0] >> 4, "counter": dat[0] & 0xF, "page": page,
        "tgt_clamp": bool(dat[1] & 0x10), "at_limit": (dat[0] >> 4) == LAYOUT_VERSION and bool(dat[1] & 0x8), "stock_clip": bool(dat[1] & 0x4),
@@ -382,6 +411,8 @@ def decode_slow(dat: bytes | bytearray) -> dict:
   elif page == Page.MOTOR:
     d.update(motor=int.from_bytes(dat[4:6], "big", signed=True), shaper_clamp=bool(dat[6] & 0x1), hands=(dat[6] >> 1) & 0x3,
              drv_oppose=bool(dat[6] & 0x8), assist=bool(dat[6] & 0x40))
+  elif page == Page.TRIM:
+    d.update(trim_deg=int.from_bytes(dat[4:6], "big", signed=True) / TRIM_SCALE, trim_learn=bool(dat[6] & 0x1))
   elif page == Page.SPEED:
     w = int.from_bytes(dat[4:7], "big")
     d.update(speed_bad=bool(w >> 23 & 1), speed_subst=bool(w >> 22 & 1), speed_target_kph=(w >> 10 & 0x3FF) * 0.5,
@@ -391,11 +422,11 @@ def decode_slow(dat: bytes | bytearray) -> dict:
 
 def slow_frame_ok(slow: dict) -> bool:
   """A 0x6B3 this code speaks (mazda_angle.h mazda_angle_rx_unchecked): LAYOUT_VERSION on every frame, a page that
-  layout has, BUILD_ID on IDENT pages, and a run (counter 0) that starts on IDENT. Anything else is sticky."""
+  layout has, a listed build (BUILDS) on IDENT pages, and a run (counter 0) that starts on IDENT. Anything else is sticky."""
   if slow["layout"] != LAYOUT_VERSION or slow["page"] > max(Page):
     return False
   if slow["page"] == Page.IDENT:
-    return slow["build"] == BUILD_ID
+    return slow["build"] in BUILDS
   return slow["counter"] != CTR_RESTART
 
 
@@ -415,13 +446,18 @@ class AngleFeedback:
     fresh) keeps the sequence: the EPS drops a telemetry pair now and then (0.3 % on the first drive, route
     00000156). Anything else breaks it;
   - a 0x6B2 is fresh only as the FB_STREAK-th frame of an unbroken sequence or later (counter 0 counts
-    as the first), and only its own flags count: ARMED, REF_LATCHED, FAULT.
+    as the first), and only its own flags count: ARMED, REF_LATCHED, FAULT;
+  - "0x6B2" is the fast frame on either build's ID (FB_FAST_ADDRS): one sequence at a time, started over by a frame on
+    the other ID or by an IDENT page whose build sends on another ID than the sequence's; once an IDENT page names the
+    build, a frame on the other build's ID counts for nothing.
   The interface also feeds the host time of each CAN batch (t_ns): the age of the latest fresh 0x6B2 is judged on that clock (FB_HOST_MAX_AGE_S). Bursts and
   gaps in delivery move both ends of that age together.
   """
 
   def __init__(self):
     self.counter: int | None = None   # last good 0x6B2's counter
+    self.fast_addr: int | None = None  # the fast frame ID of the current sequence (FB_FAST_ADDRS)
+    self.fast_want: int | None = None  # the fast frame ID of the build the last good IDENT page named
     self.streak = 0                   # continuous 0x6B2 up to the last good one, counter 0 counting as one
     self.skipped = False              # the last good 0x6B2 came after one missed frame
     self.skips = 0                    # missed frames the sequence survived, for logs
@@ -449,11 +485,12 @@ class AngleFeedback:
     self.seen = False                 # any good 0x6B2 this ignition
     self.restarts = 0                 # runs started (counter 0), for logs and the sender's quick resume
     self.ref_losses = 0               # 0x6B2 frames with REF_LATCHED 0: the reference the EPS steers in was dropped
-    self.build_ok = False             # an IDENT page with BUILD_ID
+    self.build_ok = False             # an IDENT page with a listed build
     self.build_bad = False            # a good 0x6B3 this code does not speak: sticky
     self.bad_build: int | None = None # the BUILD of the first IDENT page with another BUILD (same LAYOUT)
-    self.cal_bad = False              # an IDENT page with BUILD_ID and another CAL_ID: sticky
+    self.cal_bad = False              # an IDENT page with a listed build and another CAL_ID: sticky
     self.firmware: tuple[int, int] | None = None  # (BUILD, CAL_ID) once an IDENT page names the listed pair
+    self.build: int | None = None     # the listed BUILD of the latest good IDENT page: its page cadence (PAGE_CYCLES)
     self.cal_invalid = False          # any 0x6B2 with reason CAL_INVALID (R3): sticky (the EPS never clears it)
     self.protocol_bad = False         # a reason-12 0x6B2 with counter not 0 or ARMED 1, or a page not in the cadence: sticky
     self.call_gaps = 0                # 0x6B2 with reason CALL_GAP / STATE_FAULT this ignition, for logs
@@ -468,6 +505,9 @@ class AngleFeedback:
     self.seeds: int | None = None     # SEEDS (page LAW): the engage-seed routine's writes, for logs
     self.at_limit_frames = 0         # 0x6B3 in a row with AT_LIMIT
     self.offset_sum, self.offset_n, self.offset_done = 0., 0, False   # THETA - 0x082 after the latch (offset_check)
+    # the latest TRIM page (0x14), for logs: the EPS's learned trim survives a new run, its LEARN tick does not
+    self.trim_deg: float | None = None
+    self.trim_learn_page = False
 
   def add_frame(self, addr: int, dat: bytes, t_ns: int | None = None) -> None:
     t = self.now_ns if t_ns is None else t_ns
@@ -475,7 +515,11 @@ class AngleFeedback:
     if len(dat) != 8 or fb_checksum(addr, dat) != dat[7]:
       self.bad_frames += 1
       return
-    if addr == FB_FAST_ADDR:
+    if addr in FB_FAST_ADDRS.values():
+      if self.fast_want is not None and addr != self.fast_want:
+        return   # the other build's ID: not this EPS's feedback
+      if addr != self.fast_addr:
+        self._fast_restart(addr)
       fast = decode_fast(dat)
       c = fast["counter"]
       if c == CTR_RESTART:
@@ -492,6 +536,7 @@ class AngleFeedback:
         self.speed_mismatch = False
         self.tgt_clamp_frames = 0
         self.at_limit_frames = 0
+        self.trim_learn_page = False
       elif self.counter is not None and c == next_counter(self.counter):
         self.streak = min(self.streak + 1, FB_STREAK)
         self.skipped = False
@@ -539,13 +584,17 @@ class AngleFeedback:
         self.build_bad = True
         if slow["page"] == Page.IDENT and slow["layout"] in LAYOUTS_NAMING_BUILD and self.bad_build is None:
           self.bad_build = slow["build"]   # the first one, for the alert: older or newer than this side
-      elif slow["page"] not in PAGE_CYCLE:
-        # a page this firmware's cadence does not have (TBAR): a protocol error, sticky
+      elif slow["page"] not in (PAGE_CYCLES[self.build] if self.build is not None else PAGES_ANY_BUILD):
+        # a page the build's cadence does not have (page 4 from 0x13): a protocol error, sticky
         if not self.protocol_bad:
-          carlog.error({"event": "mazdaAngleEpsProtocol", "page": slow["page"], "firmware": self.firmware})
+          carlog.error({"event": "mazdaAngleEpsProtocol", "page": slow["page"], "build": self.build, "firmware": self.firmware})
         self.protocol_bad = True
       elif slow["page"] == Page.IDENT:
         self.build_ok = True
+        self.build = slow["build"]
+        self.fast_want = FB_FAST_ADDRS[slow["build"]]
+        if self.fast_addr != self.fast_want:
+          self._fast_restart(None)
         if (slow["build"], slow["cal_id"]) not in FIRMWARES:
           self.cal_bad = True
         elif (slow["build"], slow["cal_id"]) != self.firmware:
@@ -557,12 +606,21 @@ class AngleFeedback:
              "steer_actuator_delay": delay})
       elif slow["page"] == Page.SPEED:
         self.speed, self.speed_ns, self.speed_new = slow, t, True
+      elif slow["page"] == Page.TRIM:
+        self.trim_deg, self.trim_learn_page = slow["trim_deg"], slow["trim_learn"]
       elif "seeds" in slow:
         # SEEDS (page LAW). Each seed is one engage after a stop that the EPS let
         # through early (N ticks instead of stock's 750): logged
         if self.seeds is not None and slow["seeds"] != self.seeds:
           carlog.info({"event": "mazdaAngleEpsSeed", "seeds": slow["seeds"], "was": self.seeds})
         self.seeds = slow["seeds"]
+
+  def _fast_restart(self, addr: int | None) -> None:
+    """The fast frame's sequence starts over on addr: nothing before it counts."""
+    self.fast_addr = addr
+    self.counter = None
+    self.streak = 0
+    self.skipped = False
 
   def update(self, now_ns: int | None = None, speed_kph: float | None = None) -> None:
     """Once per carState frame, after the frame's 0x6B2 / 0x6B3 were added. now_ns: the newest CAN batch time of this
@@ -690,7 +748,8 @@ class AngleFeedback:
 
   def offset_check(self, sas_deg: float) -> None:
     """THETA - 0x082 over the first OFFSET_N still frames after the reference latch, logged once per ignition
-    (revision 3.0 latches on the SAS mean, so it should be about 0; 2.9 kept up to 1.5 deg). Logs only."""
+    (revision 3.0 latches on the SAS mean, so it should be about 0; 2.9 kept up to 1.5 deg; on 0x14 THETA is trimmed at
+    speed, so a check made there reads the trimmed offset). Logs only."""
     f = self.fast
     if self.offset_done or f is None or not f["ref_latched"] or abs(f["rate_deg_s"]) > OFFSET_STILL_DEG_S:
       return
@@ -701,6 +760,12 @@ class AngleFeedback:
       off = self.offset_sum / self.offset_n
       (carlog.warning if abs(off) > OFFSET_WARN_DEG else carlog.info)(
         {"event": "mazdaAngleEpsOffset", "offset_deg": round(off, 3), "firmware": self.firmware})
+
+  @property
+  def trim_learn(self) -> bool:
+    """The latest TRIM page of this run, no older than TRIM_LEARN_AGE_S, came from a learning tick."""
+    t = self.page_ns.get(Page.TRIM)
+    return self.trim_learn_page and t is not None and self.now_ns - t <= TRIM_LEARN_AGE_S * 1e9
 
   @property
   def at_limit(self) -> bool:
@@ -720,7 +785,7 @@ class AngleFeedback:
     """The first reason, in this order, that DRIVE is not available on the feedback's side; NONE if it is."""
     if self.bad_build is not None:
       # the EPS's software and this side's are from different revisions: which one to update
-      return Cause.BUILD_OLD if self.bad_build < BUILD_ID else Cause.BUILD_NEW
+      return Cause.BUILD_OLD if self.bad_build < min(BUILDS) else Cause.BUILD_NEW
     if self.protocol_bad:
       return Cause.PROTOCOL
     if self.build_bad or not self.build_ok:

@@ -49,7 +49,7 @@ def steer_frame(angle_01deg, ctr):
   return bytes(d)
 
 
-PAGE_SEQ = angle.PAGE_CYCLE
+PAGE_SEQ = angle.PAGE_CYCLE   # the listed builds' cadences have one length; each run uses its build's (PAGE_CYCLES)
 RESTART_FRAMES = 2   # counter-0 frames per run (revision 2.2)
 
 
@@ -151,15 +151,16 @@ class AngleEpsCar(SimCar):
       self.ctr, page, self.page_ix = angle.CTR_RESTART, angle.Page.IDENT, 0
     else:
       self.ctr = angle.next_counter(self.ctr)
-      page = PAGE_SEQ[self.page_ix % len(PAGE_SEQ)]
+      page = angle.PAGE_CYCLES.get(self.build, PAGE_SEQ)[self.page_ix % len(PAGE_SEQ)]
       self.page_ix = (self.page_ix + 1) % len(PAGE_SEQ)
     armed = self.armed and not self.fault
     theta = int(round((self.theta_sign * self.wheel + self.theta_offset) * 16)) & 0xFFFF
     flags = ((int(self.drive and self.reason == Reason.STEERING) << 3) | (int(self.latched) << 2) |
              (int(armed) << 1) | int(self.fault))
     b = bytes([theta >> 8, theta & 0xFF, 0, 0, 0, flags, (int(self.reason) << 4) | self.ctr])
-    fast = b + bytes([angle.fb_checksum(angle.FB_FAST_ADDR, b)])
-    msgs.append((angle.FB_FAST_ADDR, fast, 0))
+    addr = angle.FB_FAST_ADDRS.get(self.build, angle.FB_FAST_ADDR)   # each build on its own ID (v5.1 0x6B2, v5.2 0x219)
+    fast = b + bytes([angle.fb_checksum(addr, b)])
+    msgs.append((addr, fast, 0))
     if page == angle.Page.IDENT:
       payload = [self.build, *self.cal_id.to_bytes(2, "big")]
     elif page == angle.Page.LAW:
@@ -1099,16 +1100,17 @@ class TestHandsOnWiring:
 class TestListedPairs:
   @pytest.mark.parametrize("build,cal_id", [(0x0A, 0xF272), (0x0C, 0x7D80), (0x0C, 0xDAA2), (0x0D, 0x1598), (0x0D, 0x4DA6),
                                             (0x0E, angle.CAL_ID), (0x0F, angle.CAL_ID), (0x10, angle.CAL_ID), (0x11, angle.CAL_ID), (0x12, angle.CAL_ID),
-                                            (0x10, 0x13B7), (0x11, 0x13B7), (0x12, 0x13B7), (0x14, angle.CAL_ID), (0x14, 0x1598),
-                                            (angle.BUILD_ID, 0x6073), (angle.BUILD_ID, 0x1598), (angle.BUILD_ID, angle.CAL_ID ^ 1)])
+                                            (0x10, 0x13B7), (0x11, 0x13B7), (0x12, 0x13B7), (0x15, angle.CAL_ID), (0x15, 0x1598),
+                                            (angle.BUILD_ID, 0x6073), (angle.BUILD_ID, 0x1598), (angle.BUILD_ID, angle.CAL_ID ^ 1),
+                                            (0x13, 0x13B7), (0x13, angle.CAL_ID ^ 1)])
   def test_wrong_or_unknown_pair_never_drives(self, build, cal_id):
-    # every older firmware (no longer driven: eps_flash updates it), a newer build, the listed build with any other
+    # every older firmware (no longer driven: eps_flash updates it), a newer build, a listed build with any other
     # calibration: STANDBY only, a permanent fault the driver sees (the alert names which side to update), for good
     sim = AngleEpsCar()
     sim.build, sim.cal_id = build, cal_id
     recs = run([("x", 400, True, lambda i: 5., None)], sim=sim)
     assert all(r["mode"] == angle.MODE_STANDBY for r in recs)
-    want = (angle.Cause.BUILD_OLD if build < angle.BUILD_ID else angle.Cause.BUILD_NEW if build > angle.BUILD_ID else
+    want = (angle.Cause.BUILD_OLD if build < min(angle.BUILDS) else angle.Cause.BUILD_NEW if build > angle.BUILD_ID else
             angle.Cause.CAL_UNKNOWN)
     assert recs[-1]["cause"] == want and recs[-1]["fault_perm"]
 
@@ -1174,7 +1176,7 @@ class ThinEpsCar(AngleEpsCar):
 
   def can(self):
     msgs = super().can()
-    return [m for m in msgs if m[0] not in (angle.FB_FAST_ADDR, angle.FB_SLOW_ADDR)] if self.blackout else msgs
+    return [m for m in msgs if m[0] not in angle.FB_ADDRS] if self.blackout else msgs
 
   def _send(self, msgs, tick, closing):
     if not self.in_run:

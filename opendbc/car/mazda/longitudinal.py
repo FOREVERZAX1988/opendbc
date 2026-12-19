@@ -37,6 +37,24 @@ RELEASE_ACCEL = 0.25  # m/s^2
 # while still rolling dropped STOPPING, the body let go (HOLD_STATE 5) and the car crept on
 # (00000224 t+925.7, 0000025e t+1881.8).
 STOP_SPEED = 0.5  # m/s
+# A gas tap at a stop releases the brake, and the car creeps on idle torque until the DSC has it again. The DSC
+# only takes a request under about -0.4 m/s2, 0.35 s after the PCM asks (535 brake requests, routes 185-207).
+# openpilot's stopping ramp restarts from zero after the press, rolling past 0.3 m/s ends its stopping state, and
+# the radar's own stop then starts over from -0.24: the brake came back 1.75 s after the release with the car at
+# 0.9 m/s, 2 m closer to a stopped lead (route 00000207 t+276.6, 000001a8 t+138.5). So a stop asked for within
+# GAS_TAP_ARM_FRAMES of a press at a stop is asked for at the stop command at once, until the brake holds the car.
+# The size of the request is not what keeps the DSC waiting, though: at -1.0 with the stop bits it still took 2.0
+# and 2.6 s (route 00000209 t+568, t+610). It is the stop bits. Of the brake requests made under 1.5 m/s with the
+# brake off (routes 185 on), the DSC started in 0.33-0.39 s without them (19 of 19, down to -0.21, five after a
+# gas tap) and in 0.64-2.62 s or not at all with them and the car rolling (8 of 8, two without any gas); stock
+# MRCC splits the same way. The PCM keeps the engine off fuel cut until the DSC reports braking, so the car idles
+# on meanwhile. The Mazda 6's ADVICS DSC has a separate stopping state for the cruise brake; the CX-5's is not
+# read. So the stop bits stay out until the DSC brakes (carcontroller, mazdacan.create_accel_request).
+GAS_TAP_ARM_FRAMES = int(0.3 / DT_CTRL)
+# Idle creep tops out at 0.9 m/s. Faster than this the car was driven off, and the plan has it.
+GAS_TAP_STOP_SPEED = 1.0  # m/s
+# The stop bits stay out no longer than this: a DSC that has not started by then gets them as before.
+BRAKE_FIRST_FRAMES = int(1.5 / DT_CTRL)
 # The still-stopped breakaway ramp gives up after this.
 BREAKAWAY_FRAMES = int(3.0 / DT_CTRL)
 # Stock's release ramp holds for this long; every stock release pulse falls inside it.
@@ -64,6 +82,43 @@ class LeadIcon:
       self.shown = lead_visible
       self.frames = 0
     return self.shown
+
+
+class GasTapStop:
+  """The stop taken back after the driver taps the gas at a stop, at the stop command and not a ramp to it.
+
+  Active from a stop the plan asks for just after a press at a stop until the brake holds the car
+  again, the plan stops braking, the driver presses again, or the car is past idle creep. It brakes
+  first: no stop bits until the DSC brakes and the car is under the stop speed, or BRAKE_FIRST_FRAMES.
+  """
+
+  def __init__(self):
+    self.active = False
+    self.brake_first = False
+    self.frames_since_gas = GAS_TAP_ARM_FRAMES + 1
+    self.brake_first_frames = 0
+
+  def update(self, long_engaged: bool, stopping: bool, plan_accel: float, gas_pressed: bool, v_ego: float,
+             standstill: bool, friction_braking: bool) -> bool:
+    brake_holds = standstill and friction_braking
+    was_active = self.active
+    self.active = False
+    if not long_engaged:
+      self.frames_since_gas = GAS_TAP_ARM_FRAMES + 1
+    elif gas_pressed:
+      # only a press that leaves the car at a stop
+      self.frames_since_gas = 0 if v_ego < STOP_SPEED else GAS_TAP_ARM_FRAMES + 1
+    elif was_active:
+      self.active = (stopping or plan_accel < 0.) and v_ego < GAS_TAP_STOP_SPEED and not brake_holds
+    elif self.frames_since_gas <= GAS_TAP_ARM_FRAMES:
+      self.frames_since_gas += 1
+      self.active = stopping and v_ego < STOP_SPEED and not brake_holds
+    if was_active and not self.active:
+      self.frames_since_gas = GAS_TAP_ARM_FRAMES + 1  # once per press
+    self.brake_first_frames = self.brake_first_frames + 1 if self.active else 0
+    self.brake_first = self.active and self.brake_first_frames <= BRAKE_FIRST_FRAMES and \
+                       not (friction_braking and v_ego < STOP_SPEED)
+    return self.active
 
 
 class StandstillHold:

@@ -10,7 +10,7 @@ mazda_angle.h, MAZDA_PARAM_ANGLE: the angle EPS (wire protocol M1, opendbc car/m
 0x243 carries M1 angle frames only. STANDBY must carry the wheel angle; DRIVE is checked against the
 CX-5 2022 vehicle model at speed - 1 m/s (3.6 m/s^2, 3.6 m/s^3), 250 deg/s, the EPS's 470 deg cap, and is
 gated on telemetry layout 4: the latest fresh 0x6B2 (the second of an unbroken counter sequence or later;
-counter 0 starts one, next(c) = c % 15 + 1) at most 36 ms old, showing ARMED, REF_LATCHED and no FAULT, and
+counter 0 starts one, next(c) = c % 15 + 1) at most 48 ms old, showing ARMED, REF_LATCHED and no FAULT, and
 no later good 0x6B2 with any of them wrong or with counter 0; a 0x6B3 IDENT page with a listed (BUILD, CAL_ID) pair
 ((0x0A, 0xF272) revision 2.5.3 r5, (0x0C, 0x7D80) revision 2.6.x r8n), and no 0x6B3 this mode does not speak (sticky); and a fresh
 0x082.
@@ -77,9 +77,9 @@ def fb_frame(addr, b0_6):
   return b + bytes([angle.fb_checksum(addr, b)])
 
 
-def fast_bytes(counter, ref_latched=True, fault=False, reason=1, armed=True):
+def fast_bytes(counter, ref_latched=True, fault=False, reason=1, armed=True, addr=angle.FB_FAST_ADDR):
   flags = (int(ref_latched) << 2) | (int(armed) << 1) | int(fault)
-  return fb_frame(angle.FB_FAST_ADDR, [0, 0, 0, 0, 0, flags, (reason << 4) | (counter & 0xF)])
+  return fb_frame(addr, [0, 0, 0, 0, 0, flags, (reason << 4) | (counter & 0xF)])
 
 
 def slow_bytes(counter=0, page=angle.Page.IDENT, build=angle.BUILD_ID, layout=angle.LAYOUT_VERSION, payload=None):
@@ -134,11 +134,11 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
 
   def _fast(self, **kw):
     self.fb_ctr = angle.next_counter(self.fb_ctr)
-    return self._rx_raw(angle.FB_FAST_ADDR, fast_bytes(self.fb_ctr, **kw))
+    return self._rx_raw(kw.get("addr", angle.FB_FAST_ADDR), fast_bytes(self.fb_ctr, **kw))
 
   def _fast_ctr(self, counter, **kw):
     self.fb_ctr = counter
-    return self._rx_raw(angle.FB_FAST_ADDR, fast_bytes(counter, **kw))
+    return self._rx_raw(kw.get("addr", angle.FB_FAST_ADDR), fast_bytes(counter, **kw))
 
   def _slow(self, **kw):
     kw.setdefault("counter", self.fb_ctr)
@@ -506,14 +506,14 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
     self.assertFalse(self._gate_case(lambda: (self._slow(), [self._fast_ctr(c) for c in (14, 15, 0)])))
 
   def test_gate_counter_wrap_keeps_the_streak(self):
-    # 15 -> 1 continues the sequence: two frames after the wrap, 20 ms apart, keep DRIVE fresh once the frame at 15 is past
-    # its 36 ms. Read as a break (a 16-count or 0..15 counter), 1 would start the streak over and 2 alone is not enough
+    # 15 -> 1 continues the sequence: two frames after the wrap, 25 ms apart, keep DRIVE fresh once the frame at 15 is past
+    # its 48 ms. Read as a break (a 16-count or 0..15 counter), 1 would start the streak over and 2 alone is not enough
     def frames(before, after):
       self._slow()
       for c in before:
         self._fast_ctr(c)
       for c in after:
-        self._advance(20000)
+        self._advance(25000)
         self._rx(self._angle_meas_msg(0))
         self._fast_ctr(c)
     self.assertTrue(self._gate_case(lambda: frames((13, 14, 15), (1, 2))))
@@ -525,7 +525,7 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
 
   def test_gate_counter_jump(self):
     # [F9] the receiver contract: a jumped frame (flags right) counts for nothing, either way. The last fresh
-    # frame keeps its 36 ms; two continuous frames after the jump are needed before one is fresh again.
+    # frame keeps its 48 ms; two continuous frames after the jump are needed before one is fresh again.
     for skipped in (2, 7, 13):
       def jumped(skipped=skipped, extra=0, gap=12000):
         self._arm()
@@ -540,19 +540,19 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
           else:
             self._fast()
       self.assertTrue(self._gate_case(lambda skipped=skipped: jumped(skipped, 0, 12000)), skipped)
-      self.assertTrue(self._gate_case(lambda skipped=skipped: jumped(skipped, 0, 36000)), skipped)
-      self.assertFalse(self._gate_case(lambda skipped=skipped: jumped(skipped, 0, 36001)), skipped)
+      self.assertTrue(self._gate_case(lambda skipped=skipped: jumped(skipped, 0, 48000)), skipped)
+      self.assertFalse(self._gate_case(lambda skipped=skipped: jumped(skipped, 0, 48001)), skipped)
       # the first continuous frame after the jump is not fresh either: the last fresh one is 2 x 12 ms old ...
       self.assertTrue(self._gate_case(lambda skipped=skipped: jumped(skipped, 1, 12000)), skipped)
-      # ... 2 x 18 ms: still the old frame's window; 2 x 18.5 ms: past it
-      self.assertTrue(self._gate_case(lambda skipped=skipped: jumped(skipped, 1, 18000)), skipped)
-      self.assertFalse(self._gate_case(lambda skipped=skipped: jumped(skipped, 1, 18500)), skipped)
+      # ... 2 x 24 ms: still the old frame's window; 2 x 24.5 ms: past it
+      self.assertTrue(self._gate_case(lambda skipped=skipped: jumped(skipped, 1, 24000)), skipped)
+      self.assertFalse(self._gate_case(lambda skipped=skipped: jumped(skipped, 1, 24500)), skipped)
       # the second is fresh again, whatever the gaps
-      self.assertTrue(self._gate_case(lambda skipped=skipped: jumped(skipped, 2, 18500)), skipped)
+      self.assertTrue(self._gate_case(lambda skipped=skipped: jumped(skipped, 2, 24500)), skipped)
 
   def test_gate_one_lost_frame_is_kept(self):
     # first drive (route 00000156): the EPS drops a telemetry pair about every 4 s. One missed 0x6B2 in an
-    # established sequence keeps it: the frame after the gap is fresh and renews the 36 ms window
+    # established sequence keeps it: the frame after the gap is fresh and renews the 48 ms window
     def lost(check_at_ms, frames=((24, 2), (36, 1), (48, 1))):
       self._arm()                                     # last fresh frame at t = 0
       c = self.fb_ctr
@@ -570,19 +570,20 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
       self._rx(self._angle_meas_msg(0))
     for at, ok in ((24, True), (36, True), (40, True), (47.9, True), (48, True)):
       self.assertEqual(ok, self._gate_case(lambda at=at: lost(at)), at)
-    # the frame after the gap carries its own 36 ms: nothing after it, gone at 24 + 36 ms
+    # the frame after the gap carries its own 48 ms: nothing after it, gone at 24 + 48 ms
     only = ((24, 2),)
-    self.assertTrue(self._gate_case(lambda: lost(60, only)))
-    self.assertFalse(self._gate_case(lambda: lost(60.001, only)))
+    self.assertTrue(self._gate_case(lambda: lost(72, only)))
+    self.assertFalse(self._gate_case(lambda: lost(72.001, only)))
     # the last fresh frame's window still ends on time when the frame after the gap is late
-    self.assertFalse(self._gate_case(lambda: lost(36.001, ((37, 2),))))
+    self.assertFalse(self._gate_case(lambda: lost(48.001, ((49, 2),))))
     # and a frame after the gap that comes too late does not reopen it: two continuous frames do
-    self.assertFalse(self._gate_case(lambda: lost(37, ((37, 2),))))
-    self.assertFalse(self._gate_case(lambda: lost(49, ((37, 2), (49, 1)))))
-    self.assertTrue(self._gate_case(lambda: lost(61, ((37, 2), (49, 1), (61, 1)))))
+    self.assertFalse(self._gate_case(lambda: lost(49, ((49, 2),))))
+    self.assertFalse(self._gate_case(lambda: lost(61, ((49, 2), (61, 1)))))
+    self.assertTrue(self._gate_case(lambda: lost(73, ((49, 2), (61, 1), (73, 1)))))
 
   def test_gate_two_lost_frames_in_a_row_lapse(self):
-    # a second miss straight after the first is a jump: no freshness from it, the first one's window runs out
+    # a second miss straight after the first is a jump: no freshness from it, nor from a third, and the first one's
+    # window runs out before two continuous frames make one fresh again
     def lost2(check_at_ms, frames):
       self._arm()
       c = self.fb_ctr
@@ -598,8 +599,8 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
         self._fast_ctr(c)
       self._advance(round((check_at_ms - t) * 1000))
       self._rx(self._angle_meas_msg(0))
-    twice = ((24, 2), (48, 2), (60, 1), (72, 1))
-    for at, ok in ((48, True), (60, True), (60.001, False), (71.9, False), (72, True)):
+    twice = ((24, 2), (48, 2), (72, 2), (84, 1), (96, 1))
+    for at, ok in ((48, True), (72, True), (72.001, False), (95.9, False), (96, True)):
       self.assertEqual(ok, self._gate_case(lambda at=at: lost2(at, twice)), at)
     # a continuous frame in between: both misses are single ones
     apart = ((24, 2), (36, 1), (60, 2), (72, 1))
@@ -617,7 +618,7 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
         self._advance(4000)
         self._rx(self._angle_meas_msg(0))
         self._fast_ctr(c)
-      self._advance(24000)                            # 40 ms after the last fresh frame, 24 ms after the last one
+      self._advance(36000)                            # 52 ms after the last fresh frame, 36 ms after the last one
       self._rx(self._angle_meas_msg(0))
     self.assertFalse(self._gate_case(after_jump))
 
@@ -650,7 +651,7 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
     self.assertTrue(self._gate_case(lambda: (self._arm(), self._restart(), self._fast_ctr(1), self._fast_ctr(3))))
 
   def test_gate_counter_repeated(self):
-    # a repeated counter is a jump: no freshness, none taken away; aged past 36 ms it is gone
+    # a repeated counter is a jump: no freshness, none taken away; aged past 48 ms it is gone
     def repeated(n, gap):
       self._arm()
       for _ in range(n):
@@ -658,8 +659,8 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
         self._rx(self._angle_meas_msg(0))
         self._fast_ctr(self.fb_ctr)
     for n in (1, 3):
-      self.assertTrue(self._gate_case(lambda n=n: repeated(n, 36000 // n)), n)
-      self.assertFalse(self._gate_case(lambda n=n: repeated(n, 36000 // n + 1)), n)
+      self.assertTrue(self._gate_case(lambda n=n: repeated(n, 48000 // n)), n)
+      self.assertFalse(self._gate_case(lambda n=n: repeated(n, 48000 // n + 1)), n)
 
   def test_gate_restart_two_zeros(self):
     # revision 2.2: a run starts with two counter-0 frames; neither is fresh, the counter-1 frame after them is
@@ -717,8 +718,9 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
       self.assertFalse(self._gate_case(stream), kw)
 
   def test_gate_stale_armed(self):
-    # the latest fresh 0x6B2 no older than three 0x6B2 periods: 36 ms
-    for age, ok in ((36000, True), (36001, False), (50000, False)):
+    # the latest fresh 0x6B2 no older than four 0x6B2 periods: 48 ms. Not three: the radar race's bus holds can
+    # delay 0x6B2 a couple of ms past 36 ms (37.8 ms on drive 00000202)
+    for age, ok in ((36001, True), (37800, True), (47900, True), (48000, True), (48001, False), (50000, False)):
       def aged(age=age):
         self._arm()
         self._rx(self._angle_meas_msg(0))
@@ -746,13 +748,75 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
   def test_gate_no_ident(self):
     self.assertFalse(self._gate_case(lambda: [self._fast() for _ in range(3)]))
     # pages without IDENT carry no build
-    for page in (angle.Page.LAW, angle.Page.LOOP, angle.Page.MOTOR, angle.Page.TBAR, angle.Page.SPEED):
+    for page in (angle.Page.LAW, angle.Page.LOOP, angle.Page.MOTOR, angle.Page.TRIM, angle.Page.SPEED):
       self.assertFalse(self._gate_case(lambda p=page: (self._fast(), self._slow(page=p), self._fast(), self._fast())), page)
+
+  # ---- revision 3.2: the fast frame on 0x219 (build 0x14), 0x6B2 on 0x13; each build's frames count only on its ID ----
+  def _ident(self, build):
+    self._slow(payload=[build, *CAL_ID.to_bytes(2, "big")])
+
+  def test_fb_ids_match_angle_py(self):
+    import re
+    with open(os.path.join(os.path.dirname(angle.__file__), "../../safety/modes/mazda_angle.h")) as f:
+      src = f.read()
+    ids = {n: int(v, 16) for n, v in re.findall(r"#define (MAZDA_ANGLE_FB\w*)\s+0x([0-9A-F]{3})U", src)}
+    self.assertEqual(ids, {"MAZDA_ANGLE_FB": angle.FB_FAST_ADDRS[angle.BUILD_ID], "MAZDA_ANGLE_FB_PREV": angle.FB_FAST_ADDRS[0x13]})
+    self.assertEqual((angle.FB_FAST_ADDR, angle.FB_FAST_ADDR_PREV), (0x219, 0x6B2))
+
+  def test_gate_wrong_id_for_the_build(self):
+    # a whole run on the other build's ID: never fresh, whether the IDENT page comes first or after the frames
+    for build, wrong in ((0x14, 0x6B2), (0x13, 0x219)):
+      self.assertFalse(self._gate_case(lambda b=build, w=wrong: (self._ident(b), [self._fast(addr=w) for _ in range(5)])),
+                       hex(build))
+      self.assertFalse(self._gate_case(lambda b=build, w=wrong: ([self._fast(addr=w) for _ in range(5)], self._ident(b),
+                                                                 self._fast(addr=w))), hex(build))
+      # and the right ID still works on the same sequence of events
+      right = angle.FB_FAST_ADDRS[build]
+      self.assertTrue(self._gate_case(lambda b=build, r=right: ([self._fast(addr=r) for _ in range(5)], self._ident(b),
+                                                                self._fast(addr=r))), hex(build))
+
+  def test_gate_other_id_ignored_once_the_build_is_known(self):
+    # armed on the build's ID: the other ID's frames, well-formed, with counter 0, FAULT, ARMED 0, CAL_INVALID or a
+    # malformed gap frame, take nothing away and latch nothing
+    for build in angle.BUILDS:
+      right = angle.FB_FAST_ADDRS[build]
+      wrong = 0x219 if right == 0x6B2 else 0x6B2
+
+      def setup(b=build, r=right, w=wrong):
+        self._ident(b)
+        for _ in range(3):
+          self._fast(addr=r)
+        c = self.fb_ctr
+        for kw in ({"fault": True}, {"armed": False}, {"reason": 10, "armed": False}, {"reason": 12}, {}):
+          self._rx_raw(w, fast_bytes(0, addr=w, **kw))
+          self._rx_raw(w, fast_bytes(5, addr=w, **kw))
+        self.fb_ctr = c
+      self.assertTrue(self._gate_case(setup), hex(build))
+
+  def test_gate_ident_restarts_a_sequence_on_the_wrong_id(self):
+    # 0x6B2 frames before any IDENT build a sequence; an IDENT page naming v5.2 drops it and three 0x219 are needed
+    # (the first only seeds its counter), as after any jump
+    def setup(n):
+      for _ in range(3):
+        self._fast(addr=0x6B2)
+      self._ident(0x14)
+      for _ in range(n):
+        self._fast(addr=0x219)
+    self.assertFalse(self._gate_case(lambda: setup(0)))
+    self.assertFalse(self._gate_case(lambda: setup(2)))
+    self.assertTrue(self._gate_case(lambda: setup(3)))
+
+  def test_gate_switching_id_before_ident_starts_over(self):
+    # one sequence at a time: the next counter on the other ID is the first frame of a new sequence
+    self.assertFalse(self._gate_case(lambda: ([self._fast(addr=0x219) for _ in range(3)], self._fast(addr=0x6B2),
+                                              self._ident(0x13))))
+    self.assertTrue(self._gate_case(lambda: ([self._fast(addr=0x219) for _ in range(3)], self._fast(addr=0x6B2),
+                                             self._ident(0x13), self._fast(addr=0x6B2), self._fast(addr=0x6B2))))
 
   def test_gate_wrong_build_on_ident(self):
     # every earlier build (0x0A, 0x0C, 0x0D, 0x10 and 0x12 were driven; eps_flash updates them), 0x0E and 0x0F (never
-    # shipped), 0x14 and anything after
-    for build in (0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x14, 0x1A,
+    # shipped), 0x15 and anything after
+    for build in (0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x15, 0x1A,
                   0x1C, 0x1D, 0x8A, 0x8D, 0x90, 0xFF):
       self.assertFalse(self._gate_case(lambda b=build: (self._slow(build=b), [self._fast() for _ in range(3)])), build)
       # sticky: a right build after a wrong one does not clear it, nor a wrong one after a right one
@@ -767,11 +831,17 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
   def test_gate_listed_pair(self):
     # the IDENT page's (BUILD, CAL_ID) must be the one listed pair (angle.BUILD_ID / CAL_ID, mazda_angle.h MAZDA_ANGLE_BUILD /
     # MAZDA_ANGLE_CAL_ID)
-    self.assertEqual(set(angle.FIRMWARES), {(angle.BUILD_ID, angle.CAL_ID)})
-    self.assertEqual((angle.BUILD_ID, angle.CAL_ID), (0x13, 0xFA90))
+    self.assertEqual(set(angle.FIRMWARES), {(b, angle.CAL_ID) for b in angle.BUILDS})
+    self.assertEqual((angle.BUILDS, angle.CAL_ID), ((0x13, 0x14), 0xFA90))
+    # v5.2 and, while cars move to it, v5.1: the same layout and block, each build's fast frame on its own ID
+    for b in angle.BUILDS:
+      payload = [b, *CAL_ID.to_bytes(2, "big")]
+      a = angle.FB_FAST_ADDRS[b]
+      self.assertTrue(self._gate_case(lambda p=payload, a=a: (self._slow(payload=p), [self._fast(addr=a) for _ in range(3)])),
+                      hex(b))
+      self.assertTrue(self._gate_case(lambda p=payload, a=a: ([self._fast(addr=a) for _ in range(3)], self._slow(payload=p),
+                                                              self._fast(addr=a))), hex(b))
     payload = [angle.BUILD_ID, *CAL_ID.to_bytes(2, "big")]
-    self.assertTrue(self._gate_case(lambda: (self._slow(payload=payload), [self._fast() for _ in range(3)])))
-    self.assertTrue(self._gate_case(lambda: (self._arm(), self._slow(payload=payload), self._fast())))
     # the v4 bridge is gone (2026-12-16): v4 (0x11) with its own block refused on its layout 4 too, and the current build
     # only on layout 5; v4 with the current block, and the current build with v4's, are not pairs
     v4 = [0x11, *(0x13B7).to_bytes(2, "big")]
@@ -788,9 +858,9 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
   def test_gate_old_and_cross_pairs(self):
     # build and calibration are one check: every pair an earlier firmware had, the listed calibration on any other build
     # and any other calibration on the listed build, sticky like a wrong build
-    pairs = (*OLD_PAIRS, *((b, CAL_ID) for b in (0x0A, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x14)),
-             *((angle.BUILD_ID, c) for _, c in OLD_PAIRS if c != CAL_ID),
-             (angle.BUILD_ID, CAL_ID ^ 0x0001), (angle.BUILD_ID, CAL_ID ^ 0x8000), (angle.BUILD_ID, CAL_ID ^ 0x0100))
+    pairs = (*OLD_PAIRS, *((b, CAL_ID) for b in (0x0A, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x15)),
+             *((b, c) for b in angle.BUILDS for _, c in OLD_PAIRS if c != CAL_ID),
+             *((b, CAL_ID ^ x) for b in angle.BUILDS for x in (0x0001, 0x8000, 0x0100)))
     for build, cal_id in pairs:
       payload = [build, *cal_id.to_bytes(2, "big")]
       self.assertFalse(self._gate_case(lambda p=payload: (self._slow(payload=p), [self._fast() for _ in range(3)])),
@@ -821,7 +891,7 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
 
   def test_gate_cal_id_only_on_ident(self):
     # bytes 5-6 are the CAL_ID on IDENT only: any value on another page is payload
-    for page in (angle.Page.LAW, angle.Page.LOOP, angle.Page.MOTOR, angle.Page.TBAR, angle.Page.SPEED):
+    for page in (angle.Page.LAW, angle.Page.LOOP, angle.Page.MOTOR, angle.Page.TRIM, angle.Page.SPEED):
       self.assertTrue(self._gate_case(lambda p=page: (self._arm(), self._slow(page=p, payload=[0x06, 0x12, 0x34]), self._fast())), page)
 
   def test_gate_event_reasons(self):
@@ -883,7 +953,7 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
 
   def test_gate_build_byte_only_on_ident(self):
     # byte 4 is payload on every other page: any value there is fine
-    for page in (angle.Page.LAW, angle.Page.LOOP, angle.Page.MOTOR, angle.Page.TBAR, angle.Page.SPEED):
+    for page in (angle.Page.LAW, angle.Page.LOOP, angle.Page.MOTOR, angle.Page.TRIM, angle.Page.SPEED):
       self.assertTrue(self._gate_case(lambda p=page: (self._arm(), self._slow(page=p, payload=[0x01, 0xFF, 0x80]), self._fast())), page)
 
   def test_gate_wrong_layout(self):
@@ -901,7 +971,7 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
 
   def test_gate_run_starts_on_ident(self):
     # the first 0x6B3 of a run (counter 0) must be IDENT: any other page is a firmware this mode does not speak
-    for page in (angle.Page.LAW, angle.Page.LOOP, angle.Page.MOTOR, angle.Page.TBAR, angle.Page.SPEED):
+    for page in (angle.Page.LAW, angle.Page.LOOP, angle.Page.MOTOR, angle.Page.TRIM, angle.Page.SPEED):
       def non_ident_first(page=page):
         self._arm()
         self._rx_raw(angle.FB_SLOW_ADDR, slow_bytes(0, page))
@@ -917,6 +987,14 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
   def test_gate_unknown_page(self):
     for page in (6, 7):
       self.assertFalse(self._gate_case(lambda p=page: (self._arm(), self._slow(page=p), self._fast())), page)
+
+  def test_gate_trim_page_is_a_status_frame(self):
+    # v5.2 (0x14) THETA trim on page 4 (TBAR's old id): a status frame like any page up to SPEED, for logs only. The panda
+    # does not keep a cadence per build: page 4 from 0x13 is the controller's protocol error (angle.py PAGE_CYCLES)
+    for counts, learn in ((0, 0), (4096, 1), (-4096 & 0xFFFF, 1), (0x1234, 0)):
+      payload = [counts >> 8, counts & 0xFF, learn]
+      self.assertTrue(self._gate_case(lambda p=payload: (self._arm(), self._slow(page=angle.Page.TRIM, payload=p), self._fast())),
+                      payload)
 
   def test_gate_status_bad_checksum_ignored(self):
     d = bytearray(slow_bytes(3, build=0x01))
@@ -966,14 +1044,14 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
 
   def test_gate_refused_closing_frame(self):
     # a closing 0x6B2 can_transmit refused never reaches the panda: the last armed frame keeps DRIVE for its
-    # 36 ms and no longer (protocol_m1.md 3.3; the EPS itself needs a STANDBY after any disarm)
-    for age, ok in ((4000, True), (36000, True), (36001, False)):
+    # 48 ms and no longer (protocol_m1.md 3.3; the EPS itself needs a STANDBY after any disarm)
+    for age, ok in ((4000, True), (48000, True), (48001, False)):
       def refused(age=age):
         self._arm()
         self._advance(age)
         self._rx(self._angle_meas_msg(0))
       self.assertEqual(ok, self._gate_case(refused), age)
-    # the next frame that does arrive is one missed frame on: armed and inside the last armed frame's 36 ms it
+    # the next frame that does arrive is one missed frame on: armed and inside the last armed frame's 48 ms it
     # is fresh (the EPS cannot have re-armed without a STANDBY), past them it reopens nothing, and it ends DRIVE
     # at once if it is not armed
 
@@ -984,7 +1062,7 @@ class MazdaAngleBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
       self._fast_ctr(angle.next_counter(angle.next_counter(self.fb_ctr)), armed=armed)
     self.assertFalse(self._gate_case(lambda: after(False, 24000)))
     self.assertTrue(self._gate_case(lambda: after(True, 24000)))
-    self.assertFalse(self._gate_case(lambda: after(True, 36001)))
+    self.assertFalse(self._gate_case(lambda: after(True, 48001)))
 
   def test_gate_meas_freshness(self):
     for age, ok in ((50000, True), (50001, False)):

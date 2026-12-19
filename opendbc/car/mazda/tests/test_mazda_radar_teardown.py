@@ -429,6 +429,7 @@ class TestLongModeToggle:
     ([b'PX2D-188K2-H\x00\x00'], True),
     ([b'PXFG-188K2-C\x00\x00'], True),
     ([b'PW67-188K2-E\x00\x00'], True),
+    ([b'PYKB-188K2-B\x00\x00'], True),  # Mazda3
     ([b'PX2-188K2\x00'], False),
     ([b'PX23-188K2-B\x00\x00'], False),  # the CX-9's, not the PX2 letter series
     ([b'PW8G-188K2-A', b'PYFB-188K2-A'], False),  # every engine part must be one of the classes

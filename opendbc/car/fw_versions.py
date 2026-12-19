@@ -200,8 +200,11 @@ def get_present_ecus(can_recv: CanRecvCallable, can_send: CanSendCallable, set_o
   for obd_multiplexing in queries:
     queries[obd_multiplexing].insert(0, parallel_queries[obd_multiplexing])
 
+  # Unmultiplexed first. On a harness with no node on bus 1 nothing acks that probe, the panda keeps retrying the
+  # first frame (~18k bus errors/s, enough to latch its interruptRateCan2 fault) and only a mode change drops it,
+  # so the switch to the multiplexed pass has to come after it.
   ecu_responses = set()
-  for obd_multiplexing in queries:
+  for obd_multiplexing in (False, True):
     set_obd_multiplexing(obd_multiplexing)
     for query in queries[obd_multiplexing]:
       ecu_responses.update(get_ecu_addrs(can_recv, can_send, set(query), responses, timeout=0.1))
