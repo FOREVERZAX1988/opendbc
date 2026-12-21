@@ -5,7 +5,7 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 The radar UDS session: RadarSessionManager's bounds on its own, then what goes on the bus in
-each state driven through the real CarController.update_longitudinal.
+each state driven through the real CarController.update_teardown.
 """
 import pytest
 
@@ -13,9 +13,19 @@ from opendbc.car import DT_CTRL
 from opendbc.car.mazda.radar_session import RADAR_SESSION_LIMIT_FRAMES, RADAR_RESTORE_FRAMES, RADAR_UDS_STEP, RadarSessionManager, \
   RadarSessionState
 from opendbc.car.mazda.tests.conftest import (CRZ_CTRL, CRZ_INFO, RADAR_STATIC, RADAR_UDS, SESSION_DFLT_DAT, SESSION_PROG_DAT,
-                                              TESTER_PRESENT_DAT, LongCtrlState, car_interface, frames, step_long)
+                                              TESTER_PRESENT_DAT, LongCtrlState, car_interface, frames, step_teardown)
 from opendbc.car.mazda.values import CarControllerParams
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
+
+
+@pytest.fixture
+def cc(teardown_cc):
+  return teardown_cc
+
+
+@pytest.fixture
+def cs(teardown_cs):
+  return teardown_cs
 
 
 class RadarSessionManager(RadarSessionManager):
@@ -157,7 +167,7 @@ class TestRadarSessionBounds:
 def boot_step(cc, cs, stock_radar_alive, fsc_settled, handback=False, cruise_engaged=False, standstill=True,
               stock_radar_gone=None):
   # standstill=True models the parked boot; actively silencing a live radar is gated on it
-  return step_long(cc, cs, long_active=False, accel=0., long_state=LongCtrlState.off, lead_visible=False, available=False,
+  return step_teardown(cc, cs, long_active=False, accel=0., long_state=LongCtrlState.off, lead_visible=False, available=False,
                    stock_radar_alive=stock_radar_alive, stock_radar_gone=stock_radar_gone, fsc_settled=fsc_settled,
                    handback=handback, cruise_engaged=cruise_engaged, standstill=standstill)
 
@@ -383,7 +393,7 @@ class TestControllerStatus:
 
   def test_carstate_reads_the_controllers_session(self):
     # one session, run by the controller: carstate never keeps a copy of its own
-    CI = car_interface()
+    CI = car_interface(teardown=True)
     assert CI.CS.radar_session is CI.CC.radar_session
 
   def test_ready_follows_carstate_guard(self, cc, cs):

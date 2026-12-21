@@ -16,7 +16,8 @@ import math
 import pytest
 
 from opendbc.car.mazda.radar_interface import (RadarInterface, RADAR_TRACK_ADDRS, RADAR_USABLE_ADDRS,
-                                               SENTINEL_DIST, SENTINEL_ANG, SENTINEL_RELV)
+                                               SENTINEL_DIST, SENTINEL_ANG, SENTINEL_RELV, SLOT_JUMP_X, SLOT_JUMP_Y,
+                                               FRAME_DT)
 from opendbc.car.mazda.tests.conftest import car_params, car_params_sp, packer
 from opendbc.car.mazda.values import CAR
 
@@ -91,7 +92,29 @@ def test_all_sentinel_slot_deletes_a_prior_track(ri):
   assert len(rr.points) == 0
 
 
-def test_undecoded_relv_addrs_never_produce_points(ri):
+def test_stationary_slots_never_produce_points(ri):
   overrides = {addr: track_msg(addr, dist=40.0, ang=0.0, relv=-5.0)
                for addr in RADAR_TRACK_ADDRS if addr not in RADAR_USABLE_ADDRS}
   assert len(burst(ri, 0, overrides).points) == 0
+
+
+def test_object_moving_with_its_relv_keeps_its_track(ri):
+  """A lead closing at 5 m/s moves as its RELV says: the same track."""
+  rr = burst(ri, 0, {0x361: track_msg(0x361, dist=40.0, ang=0.0, relv=-5.0)})
+  track_id = rr.points[0].trackId
+  for i in range(1, 10):
+    rr = burst(ri, int(i * FRAME_DT * 1e9), {0x361: track_msg(0x361, dist=40.0 - 5.0 * FRAME_DT * i, ang=0.0, relv=-5.0)})
+    assert rr.points[0].trackId == track_id
+
+
+@pytest.mark.parametrize("dist, ang", [
+  (40.0 - SLOT_JUMP_X - 1.0, 0.0),  # a nearer object
+  (40.0, math.degrees(math.asin((SLOT_JUMP_Y + 0.5) / 40.0))),  # one in the next lane
+])
+def test_another_object_in_the_slot_is_a_new_track(ri, dist, ang):
+  """The radar reuses a slot for a different object without emptying it first."""
+  rr = burst(ri, 0, {0x362: track_msg(0x362, dist=40.0, ang=0.0, relv=0.0)})
+  track_id = rr.points[0].trackId
+  rr = burst(ri, int(FRAME_DT * 1e9), {0x362: track_msg(0x362, dist=dist, ang=ang, relv=0.0)})
+  assert len(rr.points) == 1
+  assert rr.points[0].trackId != track_id

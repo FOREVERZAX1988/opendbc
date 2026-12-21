@@ -5,9 +5,14 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.mazda.carcontroller import CarController
 from opendbc.car.mazda.carstate import CarState
+from opendbc.car.mazda.mazdacan import crz_info_accel
 from opendbc.car.mazda.radar_interface import RadarInterface
-from opendbc.car.mazda.values import DBC, G46L_RADAR_FW, LKAS_LIMITS, STEER_TO_ZERO_EPS_FW, STEER_TO_ZERO_PLATFORMS, \
-  TORQUE_TUNES, CarControllerParams, MazdaFlags, MazdaSafetyFlags, WMI, platform_from_vin
+from opendbc.car.mazda.angle import ANGLE_DRIVE_STEER_RATIO, ANGLE_DRIVE_TIRE_STIFFNESS, ANGLE_MODEL_BODIES, ANGLE_MODEL_PLATFORM, \
+                                    FB_ADDRS, LKAS_ADDR, MARKER, decode_m1
+from opendbc.car.mazda.angle import MIN_STEER_SPEED as ANGLE_MIN_STEER_SPEED, STEER_ACTUATOR_DELAY as ANGLE_STEER_ACTUATOR_DELAY, \
+  STEER_LIMIT_TIMER as ANGLE_STEER_LIMIT_TIMER
+from opendbc.car.mazda.values import ANGLE_EPS_FW, DBC, G46L_RADAR_FW, LKAS_LIMITS, STEER_TO_ZERO_EPS_FW, \
+  STEER_TO_ZERO_PLATFORMS, TORQUE_TUNES, CAR, CarControllerParams, MazdaFlags, MazdaSafetyFlags, WMI, platform_from_vin
 from opendbc.car.vin import Vin, is_valid_vin
 from opendbc.sunnypilot.car.mazda.values import MazdaFlagsSP
 
@@ -19,7 +24,7 @@ class CarInterface(CarInterfaceBase):
 
   def __init__(self, CP, CP_SP):
     CarInterfaceBase.__init__(self, CP, CP_SP)
-    # The controller runs the radar session; carstate reads its outcome on the next update.
+    # Radar teardown: the controller runs the radar session; carstate reads its outcome on the next update.
     self.CS.radar_session = self.CC.radar_session
 
   @staticmethod
@@ -60,18 +65,39 @@ class CarInterface(CarInterfaceBase):
       ret.minSteerSpeed = LKAS_LIMITS.DISABLE_SPEED * CV.KPH_TO_MS
       ret.flags |= MazdaFlags.LEGACY_FW_EPS.value
 
-    # Alpha-long silences the radar and stands in for it, so it needs the radar's dialect,
-    # not its tracks: offer it wherever the platform's radar speaks the 2022 family dialect
-    # (its DBC claims a radar bus) or the detected radar is the G46L whose own replay exists.
-    # The EPS gate stays: a stock older EPS cuts lateral below 45 kph, so stop-and-go would
-    # run unsteered.
+    # A modified EPS image reports '+' separators. The angle EPS steers by angle on any Mazda; any other
+    # modified image is dashcam only: its torque behaviour is unknown here (angle.py, ANGLE_EPS_FW).
+    if any(b'+' in fw for fw in eps_fw):
+      if not eps_fw.isdisjoint(ANGLE_EPS_FW):
+        ret.flags |= MazdaFlags.ANGLE_EPS.value
+        ret.steerControlType = structs.CarParams.SteerControlType.angle
+        if str(candidate) in ANGLE_MODEL_BODIES:
+          # the CX-5 2022's body on the CX-5 bodies the panda row was built for, steered with the fitted driving model
+          # (angle.py ANGLE_DRIVE_*); the limits keep the row's own model (angle.get_safety_CP)
+          model = CAR[ANGLE_MODEL_PLATFORM].config.specs
+          ret.wheelbase, ret.steerRatio = model.wheelbase, ANGLE_DRIVE_STEER_RATIO
+          ret.centerToFront = model.wheelbase * model.centerToFrontRatio
+          ret.tireStiffnessFactor = ANGLE_DRIVE_TIRE_STIFFNESS
+        ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.ANGLE.value
+      else:
+        carlog.error({"event": "mazdaModifiedEps", "hint": "dashcamOnly: modified EPS firmware not supported on this platform",
+                      "eps_fw": sorted(fw.decode(errors="replace") for fw in eps_fw)})
+        ret.dashcamOnly = True
+
+    # Alpha long by radar teardown: the radar is silenced over UDS (radar_session.py) and openpilot
+    # stands in for it, so there are no radar tracks. Offered wherever the platform has an MRCC radar.
+    # On any engine part openpilot read the driver may pick the race instead, unless the race is known
+    # not to work on it (opendbc/sunnypilot/car/mazda/long_mode.py). The EPS gate stays: a stock older EPS cuts lateral
+    # below 45 kph, so stop-and-go would run unsteered. The angle EPS is a steer-to-zero unit in either
+    # steering mode, so both modes run under angle steering too.
     ret.alphaLongitudinalAvailable = steer_to_zero and (Bus.radar in DBC[candidate] or g46l_radar)
     ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
     if ret.openpilotLongitudinalControl:
+      ret.flags |= MazdaFlags.RADAR_TEARDOWN.value
       ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.LONG.value
-      # The car owns engagement and preserves its setpoint through radar teardown.
-      ret.pcmCruise = True
       ret.radarUnavailable = True
+      # Stock MRCC owns engagement and the setpoint; openpilot owns the accel number.
+      ret.pcmCruise = True
       ret.stopAccel = -1.0  # stock MRCC standstill command, raw -1024
       # Gas responds in 0-0.2 s, the friction brake in 0.75-0.85 s.
       ret.longitudinalActuatorDelay = 0.5
@@ -82,11 +108,16 @@ class CarInterface(CarInterfaceBase):
     if 0x477 in fingerprint[0]:
       ret.flags |= MazdaFlags.HAS_BSM.value
 
-    # lagd starts from this plus 0.2 s; CX-5 drives learn 0.30-0.34 s.
-    ret.steerActuatorDelay = 0.14
-    ret.steerLimitTimer = 0.8
-
-    CarInterface.configure_torque_tune(candidate, ret.lateralTuning)
+    if ret.flags & MazdaFlags.ANGLE_EPS:
+      # the angle loop runs in the EPS: no torque tune, its own delay and saturation timer (angle.py)
+      ret.steerActuatorDelay = ANGLE_STEER_ACTUATOR_DELAY
+      ret.steerLimitTimer = ANGLE_STEER_LIMIT_TIMER
+      ret.minSteerSpeed = ANGLE_MIN_STEER_SPEED
+    else:
+      # lagd starts from this plus 0.2 s; CX-5 drives learn 0.30-0.34 s.
+      ret.steerActuatorDelay = 0.14
+      ret.steerLimitTimer = 0.8
+      CarInterface.configure_torque_tune(candidate, ret.lateralTuning)
 
     ret.centerToFront = ret.wheelbase * 0.41
 
@@ -113,15 +144,34 @@ class CarInterface(CarInterfaceBase):
     return ret
 
   def update(self, can_packets):
-    """Latch the camera's last CAM_LANEINFO payload and staleness: carstate's freshness and the white-wheel HUD gate."""
+    """Latch the camera's last CAM_LANEINFO payload and staleness (carstate's freshness and the white-wheel
+    HUD gate), and collect the race frames the panda put on the wire (CRZ_INFO echoed back as src 128)."""
     # card sends [(t, frames), ...]; the model tests send one bare (t, frames) tuple. CANParser.update takes both.
     if can_packets and not isinstance(can_packets[0], (list, tuple)):
       can_packets = [can_packets]
     raw, received = self.CS.cam_laneinfo_raw, False
+    race_accels = []
+    angle_fb = self.CS.angle_fb if self.CS.angle_eps else None
+    own = 0
     for _t, frames in can_packets:
+      if angle_fb is not None:
+        # the newest CAN batch time: the clock AngleFeedback ages the telemetry on
+        angle_fb.now_ns = max(angle_fb.now_ns, _t)
       for addr, dat, src in frames:
         if addr == 0x440 and src == 2 and len(dat) == 8:
           raw, received = bytes(dat), True
+        # a race frame carries the radar's ACC_ACTIVE; one without it measures the PCM's read (the panda's
+        # race_cal.h, sent late on purpose) and says nothing about the race
+        elif addr == 0x21B and src == 128 and len(dat) == 8 and dat[4] & 0x02:
+          race_accels.append(crz_info_accel(bytes(dat)))
+        # the angle EPS's telemetry, checked frame by frame (angle.AngleFeedback): kept out of the parser
+        elif angle_fb is not None and src == 0 and addr in FB_ADDRS:
+          angle_fb.add_frame(addr, bytes(dat), _t)
+        # openpilot's own M1 frames the panda sent (returned, src 128): openpilot owns 0x243 (carstate's no-DRIVE fault)
+        elif angle_fb is not None and src == 128 and addr == LKAS_ADDR and len(dat) == 8 and decode_m1(dat)["marker"] == MARKER:
+          own += 1
+    self.CS.race_frames_this_update = race_accels
     self.CS.cam_laneinfo_raw = raw
+    self.CS.angle_own_frames = own
     self.CS.cam_laneinfo_stale_frames = 0 if received else self.CS.cam_laneinfo_stale_frames + 1
     return super().update(can_packets)

@@ -32,6 +32,11 @@ class CarStateExt:
     self.CP = CP
     self.CP_SP = CP_SP
 
+    # The enhanced-BSM state lives in carstate.py (EnhancedBsmCarState(CP, CP_SP)),
+    # which owns the fork's per-side freshness semantics. Upstream put a second
+    # copy here; two copies would both decode the DEBUG frame and the second one
+    # (no-arg constructor) would not even construct.
+
     self.acc_type = 1
     self.zss_compute = False
     self.zss_cruise_active_last = False
@@ -48,6 +53,15 @@ class CarStateExt:
     self._splsgn3 = None
     self._tsgn4 = None
     self._splsgn4 = None
+
+  @staticmethod
+  def get_parser(CP, CP_SP, pt_messages) -> None:
+    # The fork's EBSM path uses SP_ENHANCED_BSM; upstream's uses ENHANCED_BSM.
+    # SecOC cars only get the fork bit (interfaces.py excludes them from the upstream
+    # bit), so checking just ENHANCED_BSM would leave EBSM blind on those platforms.
+    ebsm_flags = ToyotaFlagsSP.ENHANCED_BSM | ToyotaFlagsSP.SP_ENHANCED_BSM
+    if CP_SP.flags & ebsm_flags:
+      pt_messages.append(("DEBUG", float('nan')))
 
   @staticmethod
   def traffic_signal_description(tsgn):
@@ -167,6 +181,9 @@ class CarStateExt:
           self.zss_threshold_count += 1
         else:
           ret.steeringAngleDeg = steering_angle_deg
+
+    # The enhanced-BSM blind-spot state is filled in by carstate.py, which owns
+    # the single EnhancedBsmCarState instance for this car.
 
     # Update traffic signals and speed limit
     self.update_traffic_signals(cp_cam)

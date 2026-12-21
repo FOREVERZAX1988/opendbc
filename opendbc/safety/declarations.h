@@ -220,6 +220,56 @@ typedef struct {
   const CanMsgCheck msg[MAX_ADDR_CHECK_MSGS];  // check either messages (e.g. honda steer)
 } RxCheck;
 
+#define RACE_READS 4U
+#define RACE_KEEPS 2U
+
+// A stock frame the panda replaces by beating its sender to the next counter value. A safety mode
+// offers one through its race_slot hook, and its race_build hook turns the sender's frame and openpilot's last approved frame into the one
+// sent delay_us after the sender's. openpilot's frame races while younger than max_age_us; an older one is offered to race_build
+// only to extend a race that has not broken, so the mode can hand back without the stock sender's own command jumping in.
+// With period_us set, the receiver reads the newest frame on its own schedule, inside a burst of its own frames that its
+// beacon frame starts and that beats the sender's. The panda tracks the sender's and the beacon's schedules and, when the
+// sender's frame would get in just ahead of the beacon, holds the bus with hold_addr frames until the beacon is seen (the
+// panda's race.h).
+// The read may instead fall elsewhere in the period, the same on every cycle until the receiver restarts: read_us lists
+// where (read_us[0] is the read inside the burst). With echo_addr set, the receiver reports the value it took, and the
+// panda finds the read from the cycles whose frame was not taken (race_echo says whether a frame of ours was), then holds
+// the bus across that read instead.
+// A hold keeps every frame above hold_addr off the bus with the sender's. keep_addrs names frames on the bus a hold must
+// not hold back: one due ahead of it goes out first, the hold waiting for it as long as the read still comes after ours
+// (the panda's race_bus_hold.h).
+// The panda can also measure the read outright (its race_cal.h) on frames the receiver does not act on: race_idle says
+// whether the sender's frame is one, and openpilot's request for those is its own kind (the mode's tx rule).
+// A mode's slot is fixed when the mode is set, and checked then (safety.h race_slot_checked).
+typedef struct {
+  uint32_t addr;
+  uint8_t bus;
+  uint32_t delay_us;
+  uint32_t max_age_us;
+  uint32_t period_us;      // the sender's period; 0: no arbitration hold
+  uint32_t beacon_addr;    // the receiver's periodic frame on the same bus: starts the burst its read falls in
+  uint32_t hold_addr;      // extended ID of the hold frames: beats addr in arbitration, accepted by nobody
+  uint32_t hold_gap_us;    // hold when the beacon is due within this of the sender's frame ending (ours would not be done),
+  uint32_t hold_after_us;  // and while the sender's frame is due up to this long after the beacon's earliest start
+  uint32_t hold_lead_us;   // a hold starts this long ahead of the sender's earliest start
+  uint32_t echo_addr;      // the receiver's frame, same bus, that reports the value it took; 0: the read is never looked for
+  uint8_t echo_byte;       // the byte of it that moves whenever the value it took does
+  uint32_t read_us[RACE_READS];  // where the read can fall, this long before the beacon's start; [0] is inside the burst, 0 ends the list
+  uint32_t keep_addrs[RACE_KEEPS];  // standard IDs a hold waits for rather than hold back; 0 ends the list
+  bool probe;              // the panda's calibration overrides are allowed (its 0xaa-0xac requests)
+} RaceSlot;
+
+// A stock frame with no counter cannot be raced: every frame is taken. The panda instead sends its own copy right after each
+// of the sender's, so the newest one on the bus is ours for all but the moment in between. A safety mode offers one through
+// its shadow_slot hook. openpilot's approved frame for the slot is kept by the panda instead of sent, and the mode's
+// shadow_build hook turns the sender's frame and that one into the copy. Past max_age_us the panda forgets openpilot's frame
+// until the next one, so it never reads young again once the microsecond timer wraps.
+typedef struct {
+  uint32_t addr;
+  uint8_t bus;
+  uint32_t max_age_us;
+} ShadowSlot;
+
 typedef struct {
   const RxCheck *rx_checks;
   int rx_checks_len;
@@ -237,20 +287,52 @@ typedef safety_config (*safety_hook_init)(uint16_t param);
 typedef void (*rx_hook)(const CANPacket_t *msg);
 typedef bool (*tx_hook)(const CANPacket_t *msg);  // returns true if the message is allowed
 typedef bool (*fwd_hook)(int bus_num, int addr);      // returns true if the message should be blocked from forwarding
+// the mode's race slot under its current param, or NULL
+typedef const RaceSlot *(*race_slot_hook)(void);
+// builds a slot's frame (the race frame, or the shadow copy) from the stock sender's frame and openpilot's approved one,
+// op_age_us old; true to send it
+typedef bool (*slot_build_hook)(const CANPacket_t *stock, const CANPacket_t *op, uint32_t op_age_us, CANPacket_t *out);
+// whether the receiver's echo frame shows it took sent, a race frame of ours
+typedef bool (*race_echo_hook)(const CANPacket_t *echo, const CANPacket_t *sent);
+// whether the receiver ignores the raced value in this frame of the sender's (the panda may then time ours anywhere)
+typedef bool (*race_idle_hook)(const CANPacket_t *stock);
+// the mode's shadow slot under its current param, or NULL
+typedef const ShadowSlot *(*shadow_slot_hook)(void);
+// zoompilot: sets in clear (zeroed, CANPACKET_DATA_SIZE_MAX bytes) the data bits to drop from the copy of a frame the
+// fwd hook let through (msg->bus is the bus it came from). Only clearing is possible: the header and every other bit
+// go out as received, and the received frame, which the rx hook and openpilot see, is not touched.
+typedef void (*fwd_clear_hook)(const CANPacket_t *msg, uint8_t *clear);
 
 typedef struct {
   safety_hook_init init;
   rx_hook rx;
   tx_hook tx;
   fwd_hook fwd;
+  // zoompilot: sees every message that is not an rx check, for a mode that reads messages which may
+  // be absent (no lagging, no rx_checks_invalid). NULL in every mode that does not set it.
+  rx_hook rx_unchecked;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;
   get_quality_flag_valid_t get_quality_flag_valid;
+  race_slot_hook race_slot;
+  slot_build_hook race_build;
+  race_echo_hook race_echo;
+  race_idle_hook race_idle;
+  shadow_slot_hook shadow_slot;
+  slot_build_hook shadow_build;
+  fwd_clear_hook fwd_clear;
 } safety_hooks;
 
 bool safety_rx_hook(const CANPacket_t *msg);
 bool safety_tx_hook(CANPacket_t *msg);
+const RaceSlot *safety_race_slot(void);
+bool safety_race_build(const CANPacket_t *stock, const CANPacket_t *op, uint32_t op_age_us, CANPacket_t *out);
+bool safety_race_echo(const CANPacket_t *echo, const CANPacket_t *sent);
+bool safety_race_idle(const CANPacket_t *stock);
+const ShadowSlot *safety_shadow_slot(void);
+bool safety_shadow_build(const CANPacket_t *stock, const CANPacket_t *op, uint32_t op_age_us, CANPacket_t *out);
+void safety_fwd_rewrite(CANPacket_t *msg);
 bool get_longitudinal_allowed(void);
 
 // provided by the platform (firmware timer driver, or the test harness)
@@ -375,15 +457,35 @@ typedef struct {
   bool toyota_cruise_engaged;  // PCM_CRUISE.CRUISE_ACTIVE, narrows the auto brake hold AEB window
 
   // zoompilot
-  bool mazda_acc_armed;               // live cruise arming from PEDALS, both longitudinal modes (carstate mrcc_armed_raw)
-  uint32_t mazda_engage_btn_frames;   // CRZ_BTNS frames since the last SET/RES press
-  uint32_t mazda_main_off_samples;    // PEDALS samples with both cruise bits low
+  bool mazda_acc_armed;               // live cruise arming from PEDALS (carstate mrcc_armed_raw)
+  uint32_t mazda_engage_btn_frames;   // radar teardown: CRZ_BTNS frames since the last SET/RES press
+  uint32_t mazda_main_off_samples;    // radar teardown: PEDALS samples with both cruise bits low
+  // the angle EPS (mazda_angle.h, MAZDA_PARAM_ANGLE)
+  uint32_t mazda_angle_fb_ts;         // last 0x6B2 that allowed DRIVE
+  uint32_t mazda_angle_meas_ts;       // last 0x082 with a good checksum
+  uint32_t mazda_angle_speed_ts;      // last 0x202 ENGINE_DATA (angle mode)
+  uint32_t mazda_angle_fb_addr;       // the fast feedback ID of the current sequence (0x219 or 0x6B2; 0 = none)
+  uint32_t mazda_angle_fb_want;       // the fast feedback ID of the build the last good IDENT page named (0 = none yet)
+  uint8_t mazda_angle_fb_counter;     // last good 0x6B2's counter
+  uint8_t mazda_angle_fb_streak;      // unbroken 0x6B2 sequence up to it, counter 0 counting as one (max 2)
+  bool mazda_angle_fb_skipped;       // the last good 0x6B2 came after one missed frame
+  bool mazda_angle_fb_counter_seen;
+  bool mazda_angle_fb_ok;             // last good 0x6B2: far enough into a sequence, ARMED, REF_LATCHED, no FAULT
+  bool mazda_angle_meas_seen;
+  bool mazda_angle_speed_seen;
+  bool mazda_angle_build_ok;          // a good 0x6B3 IDENT page with the BUILD this mode speaks
+  bool mazda_angle_build_bad;         // a good 0x6B3 this mode does not speak: no DRIVE until the mode is set again
+  uint8_t mazda_angle_tx_ctr;         // counter of the last 0x243 that reached the EPS (openpilot's or the forwarded camera's)
+  bool mazda_angle_tx_ctr_seen;
+  uint32_t mazda_angle_release_ts;    // openpilot's last 0x243 while it was steering (release window, F5)
+  bool mazda_angle_release_open;      // no camera 0x243 forwarded since then
 } SafetyState;
 
 typedef struct {
   uint16_t current_safety_mode;
   uint16_t current_safety_param;
   const safety_hooks *current_hooks;
+  const RaceSlot *race_slot;  // set by set_safety_hooks; NULL if the mode has none or it failed race_slot_checked
   safety_config current_safety_config;
   int alternative_experience;
 
@@ -422,6 +524,7 @@ typedef struct {
   bool toyota_alt_brake;
   bool toyota_stock_longitudinal;
   bool toyota_lta;
+  bool toyota_enhanced_bsm;
   int toyota_dbc_eps_torque_factor;   // conversion factor for STEER_TORQUE_EPS in %: see dbc file
 
   bool volkswagen_longitudinal;
@@ -447,9 +550,12 @@ typedef struct {
   uint8_t tesla_mads_screen_button_fingers;  // touch points for a MADS button press, 0 = disabled
 
   // zoompilot
-  bool mazda_longitudinal;
+  bool mazda_radar_race;
+  bool mazda_longitudinal;  // radar-teardown longitudinal
+  bool mazda_race_probe;  // parked race calibration
   bool mazda_tja_button;  // declared by the driver: the TJA button owns lateral and MRCC no longer drives the main edge
   bool mazda_eps_hw;
+  bool mazda_angle;  // the angle EPS: 0x243 carries M1 angle frames only
 } SafetySetup;
 
 typedef struct {

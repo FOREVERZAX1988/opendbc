@@ -22,3 +22,4 @@ class MazdaFlagsSP(IntFlag):
   # samples, zero residual, zoompilot/opendbc#7); NA and non-Oceania export clusters show the
   # CAN value exactly. Keyed on the Oceania WMI, so cruiseState.speedCluster is the dash number.
   OCEANIA_CLUSTER = 2
+  # (4 was the angle EPS's plan-lead switch, 8 and 16 the older firmwares' low-speed hold and roll boost switches.)

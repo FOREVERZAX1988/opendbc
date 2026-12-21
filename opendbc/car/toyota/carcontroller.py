@@ -378,6 +378,9 @@ class CarController(CarControllerBase, GasInterceptorCarController):
     if self.frame % 20 == 0 and self.CP.flags & ToyotaFlags.DISABLE_RADAR.value:
       can_sends.append(make_tester_present_msg(0x750, self.CAN.pt, 0xF))
 
+    # Enhanced BSM: one call only. The upstream path used the ENHANCED_BSM flag
+    # and the fork's used the SP_ENHANCED_BSM flag, and the merge left both
+    # here, which would send every diagnostic frame twice.
     if self.enhanced_bsm.enabled:
       can_sends.extend(self.enhanced_bsm.update(CS, self.frame))
 

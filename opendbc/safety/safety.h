@@ -202,6 +202,9 @@ static bool rx_hook_copy(const CANPacket_t *msg) {
   if (valid && whitelisted) {
     safety_setup.current_hooks->rx(msg);
   }
+  if (!whitelisted && (safety_setup.current_hooks->rx_unchecked != NULL)) {
+    safety_setup.current_hooks->rx_unchecked(msg);
+  }
 
   // Handles gas, brake, and regen paddle
   generic_rx_checks();
@@ -394,6 +397,25 @@ static const safety_hook_config safety_hook_registry[] = {
 #endif
 };
 
+// The panda sends a slot's hold frames (eight zero bytes, extended, at hold_addr) without safety_tx_hook, so the slot is
+// checked once, when the mode is set: the hold frames lose arbitration to the receiver's beacon, which ends the hold,
+// and win it over the sender's standard frame. Returns the slot if it passes, else NULL.
+static const RaceSlot *race_slot_checked(const RaceSlot *slot) {
+  const RaceSlot *checked = NULL;
+  if ((slot != NULL) && ((slot->period_us == 0U) ||
+      ((slot->beacon_addr <= (slot->hold_addr >> 18U)) && ((slot->hold_addr >> 18U) < slot->addr)))) {
+    checked = slot;
+    // a frame kept in its place is a standard one other than the sender's, and one a hold would hold back
+    for (uint32_t i = 0U; (checked != NULL) && (i < RACE_KEEPS); i++) {
+      uint32_t keep = slot->keep_addrs[i];
+      if ((keep != 0U) && ((keep > 0x7FFU) || (keep == slot->addr) || (keep <= (slot->hold_addr >> 18U)))) {
+        checked = NULL;
+      }
+    }
+  }
+  return checked;
+}
+
 static int set_hooks_copy(uint16_t mode, uint16_t param) {
   // sunnypilot: the MADS flags are set before the safety mode, like the alternative experience
   const bool mads_enabled = safety.m_mads_state.system_enabled;
@@ -432,6 +454,11 @@ static int set_hooks_copy(uint16_t mode, uint16_t param) {
   safety_setup.current_safety_config.tx_msgs = cfg.tx_msgs;
   safety_setup.current_safety_config.tx_msgs_len = cfg.tx_msgs_len;
   safety_setup.current_safety_config.disable_forwarding = cfg.disable_forwarding;
+  const RaceSlot *slot = NULL;
+  if (safety_setup.current_hooks->race_slot != NULL) {
+    slot = safety_setup.current_hooks->race_slot();
+  }
+  safety_setup.race_slot = race_slot_checked(slot);
   return set_status;
 }
 
@@ -454,6 +481,134 @@ bool safety_tx_hook(CANPacket_t *msg) {
   bool allowed = tx_hook_copy(msg);
   (void)safety_redundancy_check(allowed == allowed_b);
   return allowed;
+}
+
+// The current mode's race slot, or NULL; both copies must offer the same one.
+const RaceSlot *safety_race_slot(void) {
+  current_copy = &safety_b;
+  const RaceSlot *slot_b = safety_setup.race_slot;
+  current_copy = &safety_a;
+  const RaceSlot *slot = safety_setup.race_slot;
+  const bool same = (slot == slot_b);
+  (void)safety_redundancy_check(same);
+  return same ? slot : NULL;
+}
+
+// A mode that offers a slot provides race_build.
+static bool race_build_copy(const CANPacket_t *stock, const CANPacket_t *op, uint32_t op_age_us, CANPacket_t *out) {
+  bool built = false;
+  if ((safety_setup.race_slot != NULL) && !safety.relay_malfunction) {
+    built = safety_setup.current_hooks->race_build(stock, op, op_age_us, out);
+  }
+  return built;
+}
+
+// Both copies decide; the frame is sent only when they agree. The bytes are a function of the two
+// frames alone, so copy A's are the ones sent.
+static bool slot_build_both(slot_build_hook build_copy, const CANPacket_t *stock, const CANPacket_t *op, uint32_t op_age_us,
+                            CANPacket_t *out) {
+  safety_ts = microsecond_timer_get();
+  CANPacket_t out_b = *out;
+  current_copy = &safety_b;
+  bool built_b = build_copy(stock, op, op_age_us, &out_b);
+  current_copy = &safety_a;
+  bool built = build_copy(stock, op, op_age_us, out);
+  bool same = (built == built_b);
+  (void)safety_redundancy_check(same);
+  return built && same;
+}
+
+bool safety_race_build(const CANPacket_t *stock, const CANPacket_t *op, uint32_t op_age_us, CANPacket_t *out) {
+  return slot_build_both(race_build_copy, stock, op, op_age_us, out);
+}
+
+// Whether the receiver's echo shows it took a race frame of ours. It only places the receiver's read for the panda's
+// bus hold, and decides nothing that is sent, so one copy answers.
+bool safety_race_echo(const CANPacket_t *echo, const CANPacket_t *sent) {
+  bool taken = false;
+  if ((safety_setup.race_slot != NULL) && (safety_setup.current_hooks->race_echo != NULL)) {
+    taken = safety_setup.current_hooks->race_echo(echo, sent);
+  }
+  return taken;
+}
+
+static bool race_idle_copy(const CANPacket_t *stock) {
+  bool idle = false;
+  if ((safety_setup.race_slot != NULL) && (safety_setup.current_hooks->race_idle != NULL) && !safety.relay_malfunction) {
+    idle = safety_setup.current_hooks->race_idle(stock);
+  }
+  return idle;
+}
+
+// Whether the receiver ignores the raced value in this frame of the sender's: only then may the panda send ours late
+// on purpose to find the receiver's read. Both copies must say so.
+bool safety_race_idle(const CANPacket_t *stock) {
+  current_copy = &safety_b;
+  const bool idle_b = race_idle_copy(stock);
+  current_copy = &safety_a;
+  const bool idle = race_idle_copy(stock);
+  const bool same = (idle == idle_b);
+  (void)safety_redundancy_check(same);
+  return idle && same;
+}
+
+static const ShadowSlot *shadow_slot_copy(void) {
+  const ShadowSlot *slot = NULL;
+  if (safety_setup.current_hooks->shadow_slot != NULL) {
+    slot = safety_setup.current_hooks->shadow_slot();
+  }
+  return slot;
+}
+
+// The current mode's shadow slot, or NULL; both copies must offer the same one.
+const ShadowSlot *safety_shadow_slot(void) {
+  current_copy = &safety_b;
+  const ShadowSlot *slot_b = shadow_slot_copy();
+  current_copy = &safety_a;
+  const ShadowSlot *slot = shadow_slot_copy();
+  const bool same = (slot == slot_b);
+  (void)safety_redundancy_check(same);
+  return same ? slot : NULL;
+}
+
+// A mode that offers a slot provides shadow_build.
+static bool shadow_build_copy(const CANPacket_t *stock, const CANPacket_t *op, uint32_t op_age_us, CANPacket_t *out) {
+  bool built = false;
+  if ((shadow_slot_copy() != NULL) && !safety.relay_malfunction) {
+    built = safety_setup.current_hooks->shadow_build(stock, op, op_age_us, out);
+  }
+  return built;
+}
+
+bool safety_shadow_build(const CANPacket_t *stock, const CANPacket_t *op, uint32_t op_age_us, CANPacket_t *out) {
+  return slot_build_both(shadow_build_copy, stock, op, op_age_us, out);
+}
+
+static void fwd_clear_copy(const CANPacket_t *msg, uint8_t *clear) {
+  if (!safety.relay_malfunction) {
+    safety_setup.current_hooks->fwd_clear(msg, clear);
+  }
+}
+
+// Both copies name the bits to clear and must agree; the frame then loses them.
+void safety_fwd_rewrite(CANPacket_t *msg) {
+  if (safety_setup.current_hooks->fwd_clear != NULL) {
+    uint8_t clear_b[CANPACKET_DATA_SIZE_MAX] = {0};
+    uint8_t clear[CANPACKET_DATA_SIZE_MAX] = {0};
+    current_copy = &safety_b;
+    fwd_clear_copy(msg, clear_b);
+    current_copy = &safety_a;
+    fwd_clear_copy(msg, clear);
+    bool same = true;
+    for (unsigned int i = 0U; i < GET_LEN(msg); i++) {
+      same = same && (clear[i] == clear_b[i]);
+    }
+    if (safety_redundancy_check(same)) {
+      for (unsigned int i = 0U; i < GET_LEN(msg); i++) {
+        msg->data[i] &= (uint8_t)~clear[i];
+      }
+    }
+  }
 }
 
 int safety_fwd_hook(int bus_num, int addr) {
