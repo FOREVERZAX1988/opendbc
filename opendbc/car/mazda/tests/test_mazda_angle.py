@@ -222,7 +222,15 @@ class TestDetection:
     for k in ("wheelbase", "steerRatio", "centerToFront", "tireStiffnessFactor", "tireStiffnessFrontPerMass",
               "tireStiffnessRearPerMass", "rotationalInertiaPerMass"):
       assert getattr(CP, k) == pytest.approx(getattr(ref, k)), k
-    assert calc_slip_factor(VehicleModel(CP)) == pytest.approx(angle.PANDA_SLIP_FACTOR, rel=1e-6)
+    # the driving model: the row's body with the fitted steer ratio and understeer; the limits keep the row's model
+    assert CP.steerRatio == pytest.approx(angle.ANGLE_DRIVE_STEER_RATIO)
+    assert CP.wheelbase == pytest.approx(angle.PANDA_WHEELBASE)
+    assert calc_slip_factor(VehicleModel(CP)) == pytest.approx(-0.0012, rel=2e-3)
+    assert calc_slip_factor(angle.panda_vm()) == pytest.approx(angle.PANDA_SLIP_FACTOR, rel=1e-6)
+    # at speed it asks for more angle per lateral accel than the row, so the row's angle limits never allow more
+    for v in (15., 20., 30., 40.):
+      row = angle.panda_vm().get_steer_from_curvature(1. / v ** 2, v, 0.)
+      assert VehicleModel(CP).get_steer_from_curvature(1. / v ** 2, v, 0.) > row, v
     # the same car on stock firmware keeps its own specs
     stock = _get_params([STOCK_FW], CAR.MAZDA_CX5)
     assert stock.tireStiffnessFactor == pytest.approx(0.7) and stock.steerControlType == structs.CarParams.SteerControlType.torque

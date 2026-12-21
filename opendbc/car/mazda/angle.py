@@ -188,6 +188,19 @@ PANDA_WHEELBASE = 2.698
 ANGLE_MODEL_BODIES = ("MAZDA_CX5_2022", "MAZDA_CX5")
 ANGLE_MODEL_PLATFORM = "MAZDA_CX5_2022"
 
+# The model openpilot steers those bodies with (CarParams: the curvature to angle conversion and the measured curvature)
+# is not the panda row's. The row's (steerRatio 18.1, slip factor -0.00062) has the car making 7 % more lateral accel than
+# the model at 20-40 km/h and 15-18 % less at 80-125 km/h; paramsd's angle offset covered the gap about 3 s late in every
+# highway curve (four cars' V5.1 / V5.2 drives, 2026-12-19). Fitted on curves with under 0.6 deg of road bank, where the
+# roll term does not enter: steerRatio 16.6 and a slip factor of -0.0012, which is tire stiffness 0.518 of the platform's
+# (the slip factor scales with its inverse). Banked highway curves, where the bank carries 30-40 % of the lateral accel,
+# would take -0.0015: with -0.0012 they stay 5-8 % short, and unbanked ones are not oversteered. The limits stay on the
+# row's model (get_safety_CP), as the panda and the EPS rows do: at speed the driving model asks for more angle per
+# lateral accel than the row, so the same angle limits allow less of it (about 2.9 m/s^2 at 113 km/h, 3.45 at 60, 3.86
+# at 20, where the row's model says 3.6).
+ANGLE_DRIVE_STEER_RATIO = 16.6
+ANGLE_DRIVE_TIRE_STIFFNESS = 0.518
+
 # ---- CarParams for the angle EPS (interface.py) ----
 # steerActuatorDelay: openpilot's lagd starts from it plus 0.2 s and measures desired lateral accel (controlsState
 # desiredCurvature x v^2) against the car's (yaw rate x v), so the parameter is the end-to-end delay minus 0.2 s;
