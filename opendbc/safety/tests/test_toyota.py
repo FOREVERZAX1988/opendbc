@@ -127,8 +127,10 @@ class TestToyotaSafetyBase(common.CarSafetyTest, common.LongitudinalAccelSafetyT
     # SP: enable/disable/poll left+right blind spot debug mode, sent to the radar diagnostic address.
     # The fork also whitelists the door lock/unlock UDS service on this same port; upstream's
     # feature-gated BSM test is kept and extended to cover that fork-specific exception.
+    # tester-present stays forbidden on stock-longitudinal and SecOC cars; the precise BSM
+    # UDS service is gated only by the EBSM safety bit, including on SecOC cars where this
+    # fork enables it via SP_ENHANCED_BSM (see sunnypilot/car/interfaces.py and test_has_bsm.py).
     addr_allowed = not self.SAFETY_PARAM & (ToyotaSafetyFlags.STOCK_LONGITUDINAL | ToyotaSafetyFlags.SECOC)
-    stock_long_bsm = bool(self.SAFETY_PARAM & ToyotaSafetyFlags.STOCK_LONGITUDINAL) and not self.SAFETY_PARAM & ToyotaSafetyFlags.SECOC
     base_param_sp = self._safety_param_sp & ~ToyotaSafetyFlagsSP.ENHANCED_BSM
 
     valid_msgs = [
@@ -157,7 +159,7 @@ class TestToyotaSafetyBase(common.CarSafetyTest, common.LongitudinalAccelSafetyT
         self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
         self.safety.init_tests()
 
-        allowed = feature_on and (addr_allowed or stock_long_bsm)
+        allowed = feature_on
         for msg in valid_msgs:
           pkt = libsafety_py.make_CANPacket(0x750, 0, msg)
           self.assertEqual(allowed, self._tx(pkt), f"{msg.hex()} feature_on={feature_on}")
