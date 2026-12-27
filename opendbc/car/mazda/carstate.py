@@ -5,11 +5,11 @@ from opendbc.car import Bus, DT_CTRL, create_button_events, structs, uds
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.carlog import carlog
 from opendbc.car.interfaces import CarStateBase
-from opendbc.car.mazda.angle import MARKER, MODE_DRIVE, SELF_CLEARING_CAUSES, V6_BUILD, AngleFeedback, Cause, HandsOn
+from opendbc.car.mazda.angle import MARKER, MODE_DRIVE, SELF_CLEARING_CAUSES, AngleFeedback, Cause, HandsOn
 from opendbc.car.mazda.angle_v6 import LawWarning, LawWatch, LimitWatch
 from opendbc.car.mazda.coast import CoastModel
 from opendbc.car.mazda.radar_session import RadarSessionManager
-from opendbc.car.mazda.unasked_torque import LKAS_EFFECTIVE_MAX, LKAS_EFFECTIVE_MAX_V6, UnaskedTorque
+from opendbc.car.mazda.unasked_torque import UnaskedTorque
 from opendbc.car.mazda.values import DBC, GAS_PRESSED_HOLD, GAS_PRESSED_ON, LKAS_LIMITS, CarControllerParams, MazdaFlags, radar_race, \
   radar_teardown
 from opendbc.sunnypilot.car.mazda.carstate_ext import CarStateExt
@@ -177,13 +177,12 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     self.coast_model = CoastModel() if radar_race(CP) else None
     self.coast = None
 
-    # The angle EPS (angle.py): its 0x6B2 / 0x6B3 telemetry (layout 5), fed raw by the interface and
+    # The angle EPS (angle.py): its 0x219 / 0x6B3 telemetry (layout 5), fed raw by the interface and
     # decoded there, every 0x6B3 page included (angle_fb.pages, angle_fb.cal_id), the DRIVE frames the
     # panda refused, and how long the controller has wanted DRIVE and could not send it.
     self.angle_eps = bool(CP.flags & MazdaFlags.ANGLE_EPS)
     self.angle_fb = AngleFeedback()
     if self.angle_eps:
-      self.angle_fb.v6_part = bool(CP.flags & MazdaFlags.ANGLE_EPS_V6)
       self.angle_fb.angle_mode_off = bool(CP_SP.flags & MazdaFlagsSP.V6_ANGLE_MODE_OFF)
     self.angle_watch = LimitWatch()   # V6's log-only checks (angle_v6.py): nothing here reads it
     self.angle_law = LawWatch()       # V6: how the driver is told of a suspect steering law
@@ -460,7 +459,6 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       self.sas_deg = ret.steeringAngleDeg
       self.angle_fb.update(speed_kph=self.eps_speed * CV.MS_TO_KPH)
       self.angle_at_limit = self.angle_fb.at_limit
-      self.unasked_torque.most = LKAS_EFFECTIVE_MAX_V6 if (self.angle_fb.build or 0) >= V6_BUILD else LKAS_EFFECTIVE_MAX
       self.unasked_torque.update(self.angle_fb.now_ns, self.angle_asked, cp.vl_all["STEER_RATE"]["LKAS_EFFECTIVE"])
       if self.unasked_torque.seen and not self.angle_fb.unasked_torque:
         carlog.error({"event": "mazdaAngleEpsUnaskedTorque", "counts": self.lkas_effective, "v_ego": ret.vEgoRaw})
@@ -609,8 +607,6 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       # and the driver's sustained hand, which lets a run-start refusal wait (angle.ENGAGE_ACCEPT_S)
       self.angle_fb.hands_on = hands_on
       self.angle_fb.set_stream_expected(owned and stock_gate_open)
-      # item I's lost-authority wait (angle.AUTH_WAIT_S) counts only while the stream is expected
-      self.angle_fb.auth_tick(owned and stock_gate_open)
       # A latched EPS fault (FAULT, or REASON 15 TRACK_FAULT: the EPS ended steering itself), a refused run start or a
       # telemetry timeout. At once and at any speed; it clears when the check does.
       monitor = self.angle_fb.monitor_blocked

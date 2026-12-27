@@ -26,8 +26,9 @@ V6_END_FALL: dict[str, tuple[tuple[float, float], ...]] | None = {
   "cancel": ((0.0, 1334), (0.1, 1171), (0.2, 1008), (0.3, 844), (0.4, 680), (0.5, 516), (0.6, 353), (0.7, 189), (0.8, 25), (0.9, 0)),
 }
 UNASKED_TORQUE_FRAMES = 3          # of 0x241 in a row (12 ms each), to begin and to end
-LKAS_EFFECTIVE_MAX = 1300          # the EPS clamps to 1724 units, 1244 counts: more is an empty frame (raw 0 reads -2048), not a torque
-LKAS_EFFECTIVE_MAX_V6 = 1800       # V6 may give up to 2208 units, 1594 counts. A limit on what is read here, on nothing that is sent
+# The EPS (V6) gives up to 2208 units, 1594 counts: more is an empty frame (raw 0 reads -2048), not a torque. A limit on what is read here,
+# on nothing that is sent
+LKAS_EFFECTIVE_MAX = 1800
 STREAM_GAP_S = 0.1                 # 0x241 away for this long: whatever asked in between was not seen, the wait starts over
 
 
@@ -45,11 +46,10 @@ class UnaskedTorque:
     self.asked_ns: int | None = None
     self.frame_ns: int | None = None
     self.over = self.under = 0
-    self.most = LKAS_EFFECTIVE_MAX     # carstate: LKAS_EFFECTIVE_MAX_V6 once the EPS has said that it is V6
 
   def update(self, now_ns: int, asked: bool, effective: list[float]) -> None:
     """asked: a 0x243 that asks for torque reached the EPS in this update, openpilot's DRIVE or the camera's. effective: every 0x241 of it."""
-    frames = [abs(v) for v in effective if abs(v) <= self.most]
+    frames = [abs(v) for v in effective if abs(v) <= LKAS_EFFECTIVE_MAX]
     gap = self.frame_ns is None or now_ns - self.frame_ns > STREAM_GAP_S * NS
     if asked or (frames and gap):
       self.asked_ns = now_ns

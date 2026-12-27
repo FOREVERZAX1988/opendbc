@@ -1,5 +1,10 @@
 # Mazda EPS angle mode (protocol M1): the opendbc and panda side
 
+Status, 2026-12-27: one firmware is accepted, V6 (BUILD 0x16, part number `KSD5+3210X+D+00`) with CAL_ID 0x3FB6 (every assist
+set raised) or 0x1A15 (set 5 only, on cars since 2026-12-24), telemetry layout 5, the fast frame on 0x219 where this page says
+0x6B2. Any earlier build is refused with `BUILD_OLD`, and an EPS that reports the earlier part number `KSD5+3210X+C+00` is set up
+as the stock torque EPS it was built from. The rest of this page is history.
+
 Status, 2026-12-11: superseded in part. One firmware is accepted, BUILD 0x11 (v4, revision 2.9) with CAL_ID 0x13B7,
 on the standard angle path (`angle.AngleFeedback` / `angle.AngleSender`). The older builds (0x0A, 0x0C, 0x0D, 0x10)
 are refused with a permanent cause and their code is gone: `angle_legacy.py`, the reference check (`RefCheck`), the

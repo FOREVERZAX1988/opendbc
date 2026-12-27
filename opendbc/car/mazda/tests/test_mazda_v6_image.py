@@ -4,8 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-This side's tables of the listed V6 image are the image's own (v6_image.py), and any that is not is found. The image itself
-is not in this repo: EPS_V6_IMAGE_BIN names it.
+This side's tables of each listed V6 image are the image's own (v6_image.py), and any that is not is found. The images
+are not in this repo: EPS_V6_IMAGE_BIN names one, or both with a colon between.
 """
 import os
 import struct
@@ -18,10 +18,10 @@ from opendbc.car.mazda.tests import v6_image
 NAME = angle.V6_IMAGES[0]
 
 
-def image(row=None, rom=None, clamp=None, mon=None, speeds=None) -> bytearray:
+def image(row=None, rom=None, clamp=None, mon=None, speeds=None, name=NAME) -> bytearray:
   """A blank image with this side's tables, or the given ones, where V6 has them."""
   b = bytearray(b"\xFF" * v6_image.SIZE)
-  row = {**angle_v6.V6_ROWS[NAME], **(row or {})}
+  row = {**angle_v6.V6_ROWS[name], **(row or {})}
   rom_axis, vals = angle_v6.ROM_TABLES[row["rom"]]
   rom = rom or vals
   b[v6_image.CAL6[0]:v6_image.CAL6[0] + 4] = v6_image.CAL6_MAGIC
@@ -38,29 +38,39 @@ def image(row=None, rom=None, clamp=None, mon=None, speeds=None) -> bytearray:
 
 
 def test_the_listed_image():
-  path = os.environ.get("EPS_V6_IMAGE_BIN", "")
-  if not os.path.exists(path):
-    pytest.skip("EPS_V6_IMAGE_BIN does not name the V6 image")
-  with open(path, "rb") as f:
-    img = f.read()
-  assert v6_image.identity_problems(img) == [] and v6_image.problems(img, NAME) == []
+  paths = [p for p in os.environ.get("EPS_V6_IMAGE_BIN", "").split(os.pathsep) if os.path.exists(p)]
+  if not paths:
+    pytest.skip("EPS_V6_IMAGE_BIN does not name a V6 image")
+  for path in paths:
+    with open(path, "rb") as f:
+      img = f.read()
+    assert v6_image.identity_problems(img) == []
+    assert v6_image.problems(img, angle_v6.image_of((angle.V6_BUILD, struct.unpack_from(">i", img, v6_image.CAL_ID_AT)[0]))) == []
 
 
-def test_equal_tables_pass():
-  assert v6_image.problems(image(), NAME) == []
+@pytest.mark.parametrize("name", angle.V6_IMAGES)
+def test_equal_tables_pass(name):
+  assert v6_image.problems(image(name=name), name) == []
 
 
+def test_one_listed_image_is_not_the_other():
+  for name, other in (angle.V6_IMAGES, angle.V6_IMAGES[::-1]):
+    assert [p.split(":")[0] for p in v6_image.problems(image(name=name), other)] == ["rl6", "raise_mask"]
+
+
+@pytest.mark.parametrize("name", angle.V6_IMAGES)
 @pytest.mark.parametrize("k", ["ceil6", "rl6"])
-def test_a_row_one_unit_off_is_refused(k):
+def test_a_row_one_unit_off_is_refused(k, name):
   for i in range(6):
-    t = list(angle_v6.V6_ROWS[NAME][k])
+    t = list(angle_v6.V6_ROWS[name][k])
     t[i] += 1
-    assert [p[:len(k)] for p in v6_image.problems(image(row={k: tuple(t)}), NAME)] == [k]
+    assert [p[:len(k)] for p in v6_image.problems(image(row={k: tuple(t)}, name=name), name)] == [k]
 
 
+@pytest.mark.parametrize("name", angle.V6_IMAGES)
 @pytest.mark.parametrize("k,v", [("raise_mask", 0x120), ("raise_mask", 0), ("v_end", 211), ("v_end", 240)])
-def test_another_set_or_end_of_the_raise_is_refused(k, v):
-  assert [p[:len(k)] for p in v6_image.problems(image(row={k: v}), NAME)] == [k]
+def test_another_set_or_end_of_the_raise_is_refused(k, v, name):
+  assert [p[:len(k)] for p in v6_image.problems(image(row={k: v}, name=name), name)] == [k]
 
 
 def test_the_rows_against_the_trial_image():

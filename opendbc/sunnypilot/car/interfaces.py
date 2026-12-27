@@ -24,7 +24,7 @@ from opendbc.car.volkswagen.values import VolkswagenFlags
 from opendbc.sunnypilot.car.hyundai.enable_radar_tracks import enable_radar_tracks as hyundai_enable_radar_tracks
 from opendbc.sunnypilot.car.hyundai.longitudinal.helpers import LongitudinalTuningType
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
-from opendbc.sunnypilot.car.mazda.angle_mode import car_fw_for_params as mazda_car_fw_for_params, v6_angle_mode_off as mazda_v6_angle_mode_off
+from opendbc.sunnypilot.car.mazda.angle_mode import v6_angle_mode_off as mazda_v6_angle_mode_off
 from opendbc.car.mazda.values import DBC as MAZDA_DBC
 from opendbc.sunnypilot.car.mazda.long_mode import LongOffer, apply_long_mode as mazda_apply_long_mode, car_long_offer as mazda_long_offer, \
   long_on as mazda_long_on
@@ -119,13 +119,6 @@ def has_speed_limit(CP: structs.CarParams, CP_SP: structs.CarParamsSP | None) ->
   if CP.brand == "volkswagen":
     return bool(CP.flags & VolkswagenFlags.MEB)
   return CP.brand in ("mazda", "tesla", "toyota")
-
-
-def car_fw_for_params(car_fw: list[structs.CarParams.CarFw], params_list: list[dict[str, str]] | None) -> list[structs.CarParams.CarFw]:
-  """The firmware list CarParams is built from: what the ECUs reported, unless a driver setting says to set a
-  unit up as another (the Mazda angle EPS in torque mode)."""
-  params_dict = {k: v for param in params_list or [] for k, v in param.items()}
-  return mazda_car_fw_for_params(car_fw, params_dict)
 
 
 def long_for_car(candidate, car_fw: list[structs.CarParams.CarFw], alpha_long: bool, params_list: list[dict[str, str]] | None) -> bool:
