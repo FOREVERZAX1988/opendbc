@@ -697,12 +697,30 @@ def test_faulted_camera_is_not_the_las_switch():
   assert feed(CI, 0, (CAM_LANEINFO, las_off, 2))[0].invalidLkasSetting
   assert not feed(CI, 1, (CAM_LANEINFO, faulted, 2))[0].invalidLkasSetting
 
+  # class 2 is a passing condition, not a latched fault: the switch still reads off, so MADS stays paused
+  CI = car_interface(alpha_long=False)
+  assert feed(CI, 0, (CAM_LANEINFO, bytes.fromhex("4300000000021040"), 2))[0].invalidLkasSetting
+
   # CAM_LKAS ERR_BIT_1 alone also marks the camera as faulted; same route's frames
   CI = car_interface(alpha_long=False)
   feed(CI, 0, (CAM_LKAS, bytes.fromhex("f8000960020000a7"), 2))
   feed(CI, 1, (CAM_LKAS, bytes.fromhex("08000960020000b6"), 2))
   ret = feed(CI, 2, (CAM_LANEINFO, las_off, 2))[0]
   assert not ret.invalidLkasSetting
+
+
+def test_the_camera_fault_class_and_view_flag():
+  """Route 85d88b45455d79b3/00000341's frames: the view flag some 31 s before the "can't see" fault (class 5), and
+  its end. A condition of the camera, not a steer fault."""
+  CI = car_interface(alpha_long=False)
+  CS = CI.CS
+  assert (CS.camera_fault_class, CS.camera_view_monitor) == (0, False)
+  for i, (dat, want) in enumerate((("4201000a00004040", (0, False)), ("4201000a00004060", (0, True)),
+                                   ("030000000005f060", (5, True)), (None, (5, True)),
+                                   ("0201000a0000f040", (0, False)))):
+    ret, _ = feed(CI, i, *([(CAM_LANEINFO, bytes.fromhex(dat), 2)] if dat else []))
+    assert (CS.camera_fault_class, CS.camera_view_monitor) == want
+    assert not ret.steerFaultPermanent and not ret.steerFaultTemporary and not ret.invalidLkasSetting
 
 
 class TestPermanentFault:

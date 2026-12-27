@@ -165,6 +165,10 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # The camera's last CAM_LANEINFO payload and its staleness, latched by the interface.
     self.cam_laneinfo_raw: bytes | None = None
     self.cam_laneinfo_stale_frames = CAM_LANEINFO_FRESH_FRAMES
+    # The camera's own fault class (0 none) and its view monitor, from its last CAM_LANEINFO, logged by card
+    # as CarStateZP.cameraFaultClass and cameraViewMonitor.
+    self.camera_fault_class = 0
+    self.camera_view_monitor = False
     # The body ECU owns the standstill brake hold.
     self.body_hold = False
     # The DSC is braking for the cruise request, which holds the engine at fuel cut.
@@ -525,7 +529,8 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # Stock LKAS must be switched on: the EPS applies no LKAS torque otherwise. Off is LANE_LINES 0
     # (the LAS switch) or both CAM_SETTINGS intervention bits clear; a car that never sends
     # CAM_SETTINGS reads on (docs/zoompilot/mazda-lateral.md). A faulted camera also sends LANE_LINES 0,
-    # with its error bits set; that is the camera fault, not the switch.
+    # with its error bits set; that is the camera fault, not the switch. Not FAULT_CLASS: the camera sets
+    # ERR_BIT_1 with every class but 2, a passing condition that says nothing about the switch.
     if len(cp_cam.vl_all["CAM_SETTINGS"]["LKAS_INERVENTION_ON1"]) > 0:
       self.lkas_setting_on = any(cp_cam.vl["CAM_SETTINGS"][s] for s in ("LKAS_INERVENTION_ON1", "ILKAS_NTERVENTION_ON2"))
     camera_faulted = cp_cam.vl["CAM_LANEINFO"]["ERR_BIT"] == 1 or cp_cam.vl["CAM_LKAS"]["ERR_BIT_1"] == 1
@@ -633,6 +638,8 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # camera signals
     self.cam_lkas = cp_cam.vl["CAM_LKAS"]
     self.cam_laneinfo = cp_cam.vl["CAM_LANEINFO"]
+    self.camera_fault_class = int(self.cam_laneinfo["FAULT_CLASS"])
+    self.camera_view_monitor = self.cam_laneinfo["VIEW_MONITOR"] == 1
     self.hbc_request = cam_laneinfo_fresh and self.cam_laneinfo["BIT2"] == 1
     # The EPS's own fault; the camera's ERR_BIT_1 follows it (docs/zoompilot/mazda-lateral.md).
     ret.steerFaultPermanent = cp.vl["STEER_RATE"]["LKAS_FAULT"] == 1

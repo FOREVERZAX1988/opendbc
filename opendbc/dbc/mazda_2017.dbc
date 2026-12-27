@@ -947,7 +947,7 @@ CM_ SG_ 1267 HUD_ACTIVE "the head-up display is lit; drops in park at the end of
 CM_ SG_ 1267 HUD_TYPE "the cluster's own equipment report: 0 no head-up display, 2 on every car that has one";
 CM_ SG_ 1088 LANE_LINES "0 LKAS disabled, 1 no lines, 2 two lines, 3 left line, 4 right line";
 CM_ SG_ 1088 ERR_BIT "the lowest bit of FAULT_CLASS, which overlaps it: clear in class 4";
-CM_ SG_ 1088 FAULT_CLASS "camera firmware: 1 vehicle or EPS frame fault (follows LKAS_FAULT), 3 sun, glare or fog, 4 internal, 5 view blocked, dark, blurred or out of focus";
+CM_ SG_ 1088 FAULT_CLASS "camera firmware: 1 vehicle or EPS frame fault (follows LKAS_FAULT), 2 a passing condition (without ERR_BIT_1; never logged), 3 sun, glare or fog, 4 internal, 5 view blocked, dark, blurred or out of focus, 7 any other fault (never logged)";
 CM_ SG_ 1088 VIEW_MONITOR "the camera's view monitor has tripped; class 5 came 31 s later in two of the three logged cases, 174 s in the third";
 CM_ SG_ 1088 TJA "2: crz not active,  3: TJA not allowed,  4: TJA allowed";
 CM_ SG_ 1088 TJA_TRANSITION "3: if TJA signal is 3, otherwise set to 0";
@@ -969,5 +969,5 @@ VAL_ 540 RADAR_HAS_LEAD 0 "NO LEAD" 1 "HAS LEAD" ;
 VAL_ 540 RADAR_LEAD_RELATIVE_DISTANCE 0 "NO LEAD" 1 "FARTHEST" 2 "4" 3 "3" 4 "2" 5 "NEAREST" ;
 VAL_ 1143 LEFT_BS_STATUS 0 "No object detected" 1 "Object detected in left blindspot" 2 "Object detected in left blindspot with blinker - warning"
 VAL_ 1143 RIGHT_BS_STATUS 0 "No object detected" 1 "Object detected in right blindspot" 2 "Object detected in right blindspot with blinker - warning"
-VAL_ 1088 FAULT_CLASS 0 "NONE" 1 "VEHICLE_OR_EPS" 3 "SUN_GLARE_FOG" 4 "INTERNAL" 5 "VIEW_BLOCKED" ;
+VAL_ 1088 FAULT_CLASS 0 "NONE" 1 "VEHICLE_OR_EPS" 2 "PASSING" 3 "SUN_GLARE_FOG" 4 "INTERNAL" 5 "VIEW_BLOCKED" 7 "OTHER" ;
 VAL_ 1714 REASON 0 "STEERING" 1 "NO_REQUEST" 2 "MODE_SWITCH_PENDING" 3 "PROTOCOL" 4 "JUMP" 5 "STALE" 6 "ANGLE_INVALID" 7 "AUTHORITY_ZERO" 8 "STOCK_INHIBIT" 9 "ANGLE_MISMATCH" 10 "CAL_INVALID" 11 "SPEED_INVALID" 12 "CALL_GAP" 13 "STATE_FAULT" ;
