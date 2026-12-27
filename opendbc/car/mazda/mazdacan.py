@@ -223,8 +223,9 @@ def create_angle_control(packer, frame, mode, target):
 
 
 def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool):
-  # Preserve camera LKAS state. Keep TJA modes clear because its state machine does not own
-  # the injected steering command.
+  # Preserve camera LKAS state, with its whole fault class: ERR_BIT is only the lowest bit, so alone it
+  # turned "can't see" (5) into a vehicle fault (1). VIEW_MONITOR and byte 6's unnamed bits are not
+  # relayed. Keep TJA modes clear because its state machine does not own the injected steering command.
   values = {s: cam_msg[s] for s in [
     "LINE_VISIBLE",
     "LINE_NOT_VISIBLE",
@@ -233,7 +234,7 @@ def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool)
     "BIT2",
     "BIT3",
     "NO_ERR_BIT",
-    "ERR_BIT",
+    "FAULT_CLASS",
     "S1",
     "S1_HBEAM",
   ]}
