@@ -6,6 +6,8 @@ See the LICENSE.md file in the root directory for more details.
 
 The vehicle page's tire reads: when the car is asked, and what its answers read as.
 """
+from enum import unique
+
 import pytest
 
 from opendbc.car.mazda.tests.conftest import car_interface, car_params
@@ -22,7 +24,7 @@ class Car:
 
   def __init__(self, raw):
     CI = car_interface(alpha_long=False)
-    self.info = VehicleInfo(CI.CP, CI.CP_SP, CI.can_parsers)
+    self.info = VehicleInfo(CI.CP, CI.can_parsers)
     self.raw = raw
     self.frame = 0
     self.sent = []   # (seconds, DID low byte)
@@ -133,7 +135,6 @@ def test_the_panda_lets_every_mazda_ask(platform, alpha_long):
 
 
 def test_no_two_mazda_flags_share_a_bit():
-  # IntFlag takes a second name for a used bit as an alias, silently
+  # IntFlag takes a second name for a used bit as an alias, silently; unique raises on one
   for flags in (MazdaFlags, MazdaSafetyFlags):
-    aliases = {name for name, flag in flags.__members__.items() if flag.name != name}
-    assert not aliases, f"{flags.__name__}: {aliases}"
+    unique(flags)

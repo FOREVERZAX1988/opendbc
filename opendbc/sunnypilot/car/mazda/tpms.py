@@ -5,9 +5,9 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 Tire pressures over diagnostics. Mazda does not broadcast them: each value is a UDS ReadDataByIdentifier
-reply from the instrument cluster at 0x720. The vehicle page's reader (sunnypilot/car/vehicle_info.py)
-asks and decodes, only while the page is open, and panda safety passes exactly this shape of frame
-(MAZDA_PARAM_TPMS in safety/modes/mazda_common.h).
+reply from the instrument cluster at 0x720. TireReads asks and decodes, driven by the vehicle page's reader
+(sunnypilot/car/vehicle_info.py) only while the page is open, and panda safety passes exactly this shape of
+frame (MAZDA_PARAM_TPMS in safety/modes/mazda_common.h).
 """
 from opendbc.car import uds
 from opendbc.car.can_definitions import CanData
@@ -43,6 +43,8 @@ NO_SENSOR_RAW = 0xFF
 STEP_FRAMES = 25
 ROUND_FRAMES = STEP_FRAMES * len(DID_TO_KEY)
 CYCLE_FRAMES = 3000
+# A reading stands through one missed round
+FRESH_NANOS = 65_000_000_000
 
 
 class TireReads:
@@ -75,7 +77,7 @@ class TireReads:
         if addr == TPMS_RESPONSE_ADDR and src == TPMS_BUS and len(dat) >= 5 and dat[:3] == REPLY and dat[3] in DID_TO_KEY:
           self.raw[dat[3]] = (dat[4], nanos)
 
-  def values(self) -> dict[str, tuple[float, int]]:
-    """The rows with a reading: key to (value in the row's unit, when it came)."""
-    return {DID_TO_KEY[did]: (raw * KPA_PER_COUNT if did in PRESSURE_DIDS else raw - TEMP_OFFSET_C, nanos)
-            for did, (raw, nanos) in self.raw.items() if raw not in (NOT_HEARD_RAW, NO_SENSOR_RAW)}
+  def values(self, now: int) -> dict[str, float]:
+    """The rows with a reading, in their units."""
+    return {DID_TO_KEY[did]: raw * KPA_PER_COUNT if did in PRESSURE_DIDS else raw - TEMP_OFFSET_C
+            for did, (raw, nanos) in self.raw.items() if raw not in (NOT_HEARD_RAW, NO_SENSOR_RAW) and now - nanos < FRESH_NANOS}

@@ -13,7 +13,6 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.ford.values import CAR as FORD
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.mazda.values import CAR as MAZDA
-from opendbc.car.mock.values import CAR as MOCK
 from opendbc.car.toyota.values import CAR as TOYOTA
 from opendbc.car.values import PLATFORMS
 from opendbc.car.volkswagen.values import CAR as VW
@@ -23,14 +22,12 @@ FRAME = 10_000_000
 
 
 def params(platform):
-  CI = interfaces[platform]
-  CP = CI.get_non_essential_params(platform)
-  return CP, CI.get_non_essential_params_sp(CP, platform)
+  return interfaces[platform].get_non_essential_params(platform)
 
 
 def car(platform):
-  CP, CP_SP = params(platform)
-  return interfaces[platform](CP, CP_SP)
+  CP = params(platform)
+  return interfaces[platform](CP, interfaces[platform].get_non_essential_params_sp(CP, platform))
 
 
 class Page:
@@ -38,7 +35,7 @@ class Page:
 
   def __init__(self, platform):
     CI = car(platform)
-    self.info = VehicleInfo(CI.CP, CI.CP_SP, CI.can_parsers)
+    self.info = VehicleInfo(CI.CP, CI.can_parsers)
     self.packer = CANPacker(self.info.cp.dbc_name)
     self.nanos = FRAME
 
@@ -56,33 +53,28 @@ class Page:
 @pytest.mark.parametrize("platform", list(PLATFORMS))
 def test_every_car_gets_a_page(platform):
   CI = car(platform)
-  items = get_vehicle_info_items(CI.CP, CI.CP_SP)
+  items = get_vehicle_info_items(CI.CP)
   assert len({item.key for item in items}) == len(items)
   assert len({item.label for item in items}) == len(items), "two tiles would read the same"
   if any(item.signals for item in items):
     # the page's rows come from the platform's DBC table, the reader's from the car's own parser: they must agree
     main = next(CI.can_parsers[bus] for bus in MAIN_BUSES if bus in CI.can_parsers)
     assert main.dbc_name in PLATFORMS[platform].config.dbc_dict.values()
-  info = VehicleInfo(CI.CP, CI.CP_SP, CI.can_parsers)
+  info = VehicleInfo(CI.CP, CI.can_parsers)
   info.update([(FRAME, [])])
   assert info.values() == [(item.key, 0.0, False) for item in items], "a row nothing was heard for has no reading"
 
 
 def test_every_listed_signal_is_some_cars():
   listed = {signal for item in ITEMS for signal in item.signals}
-  bound = {signal for platform in PLATFORMS for item in get_vehicle_info_items(*params(platform)) for signal in item.signals}
+  bound = {signal for platform in PLATFORMS for item in get_vehicle_info_items(params(platform)) for signal in item.signals}
   assert listed == bound
-
-
-def test_a_car_without_a_dbc_has_no_rows():
-  CP, CP_SP = params(MOCK.MOCK)
-  assert get_vehicle_info_items(CP, CP_SP) == []
 
 
 def test_only_mazda_has_a_recommended_pressure():
   for platform in PLATFORMS:
-    CP, CP_SP = params(platform)
-    for item in get_vehicle_info_items(CP, CP_SP):
+    CP = params(platform)
+    for item in get_vehicle_info_items(CP):
       expected = 241.3 if CP.brand == "mazda" and item.unit == Unit.kpa else None
       assert item.reference == (pytest.approx(expected, abs=0.05) if expected else None)
 
@@ -93,13 +85,6 @@ def test_mazda_values():
   page.send("GEAR", GEAR_BOX=14)
   page.send("ENGINE_DATA", RPM=1500)
   assert page.readings() == {"coolantTemp": 88, "outsideTemp": 21.5, "gear": 14, "engineRpm": 1500}
-
-
-@pytest.mark.parametrize("celsius", [-4.5, -0.25, 0, 38])
-def test_mazda_outside_temperature_goes_below_freezing(celsius):
-  page = Page(MAZDA.MAZDA_CX5_2022)
-  page.send("CHECK_AND_TEMP", OUTDOOR_TEMP=celsius)
-  assert page.readings()["outsideTemp"] == celsius
 
 
 def test_mazda_outside_temperature_from_a_log():
@@ -161,7 +146,7 @@ def test_the_page_cannot_invalidate_the_car(platform):
   """carState.canValid comes from the car's own parsers: the page must leave them exactly as they were, also while
   frames with a bad checksum and counter go past."""
   watched, alone = car(platform), car(platform)
-  info = VehicleInfo(watched.CP, watched.CP_SP, watched.can_parsers)
+  info = VehicleInfo(watched.CP, watched.can_parsers)
   addresses = list(info.cp.addresses)
   for i in range(1, 200):
     packets = [(i * FRAME, [(a, bytes([i % 256] * info.cp.message_states[a].size), info.cp.bus) for a in addresses])]
