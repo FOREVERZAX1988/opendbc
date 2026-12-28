@@ -168,11 +168,11 @@ def _spec_consts():
 
 
 class TestDecode:
-  def test_old_builds_decode_as_before(self):
-    # every build before 0x16 (and a page before any IDENT) decodes every frame, page 6 included, exactly as before
+  def test_no_v6_field_before_v6_names_itself(self):
+    # a page before any IDENT (or from an older build) decodes to the frozen fields, page 6 included, and to no V6 field
     for dat in _frames():
-      for build in (None, 0x13, 0x14, 0x15):
-        assert angle.decode_slow(dat, build) == decode_slow_v53(dat, build), (dat.hex(), build)
+      for build in (None, 0x15):
+        assert angle.decode_slow(dat, build) == decode_slow_v53(dat), (dat.hex(), build)
 
   def test_v6_adds_only_the_limit_fields_and_law_suspect(self):
     for dat in _frames():
@@ -194,8 +194,7 @@ class TestDecode:
     assert set(old) == {"layout", "counter", "page", "tgt_clamp", "at_limit", "stock_clip", "rl_active", "d_sat", "slot"}
     assert not slow_frame_ok_v53(old)
     # this side: a status frame from V6, its fields decoded
-    assert angle.slow_frame_ok(angle.decode_slow(dat, 0x16)) and Page.LIMIT in angle.BUILD_PAGES[0x16]
-    assert all(Page.LIMIT not in angle.BUILD_PAGES[b] for b in (0x13, 0x14, 0x15))
+    assert angle.slow_frame_ok(angle.decode_slow(dat, 0x16))
     assert not angle.slow_frame_ok(angle.decode_slow(slow(3, 7), 0x16))
 
   def test_limit_page_fields(self):
@@ -226,7 +225,7 @@ class TestDecode:
 
 class TestFeedback:
   def test_limit_before_ident_is_kept_out(self):
-    # a run joined late: a LIMIT page before any IDENT page passes (PAGES_ANY_BUILD) and is not read; the IDENT page decides
+    # a run joined late: a LIMIT page before any IDENT page passes and is not read; the IDENT page decides
     fb = AngleFeedback()
     _feed(fb, [(angle.FB_SLOW_ADDR, limit_frame(7)), (angle.FB_FAST_ADDR, fast(7))])
     assert not fb.protocol_bad and not fb.build_bad and fb.limit is None and fb.limit_pages == 0
@@ -235,7 +234,7 @@ class TestFeedback:
     logs = []
     monkeypatch.setattr(angle.carlog, "info", logs.append)
     monkeypatch.setattr(angle.carlog, "error", logs.append)
-    fb = _ready_fb(build=angle.V6_BUILD)
+    fb = _ready_fb()
     c = READY_CTRS[-1]
     pages = [dict(), dict(), dict(raised=False), dict(twin=True), dict(set_id=8)]
     for kw in pages:
@@ -249,7 +248,7 @@ class TestFeedback:
 
   def test_pass_timer_max(self):
     # MEAS_PASS (sub-page 7, untouched by V6): the latest and the largest this ignition (D05 M10)
-    fb = _ready_fb(build=angle.V6_BUILD)
+    fb = _ready_fb()
     c = READY_CTRS[-1]
     for t in (1200, 4100, 900):
       c = angle.next_counter(c)
@@ -267,6 +266,7 @@ OLD_STOCK_ROW = (OLD_AXIS6, (1724, 1724, 1379, 345, 345, 345))
 OLD_ROWS = {n: {**angle_v6.V6_ROWS[n], "axis6": OLD_AXIS6, "ceil6": OLD_STOCK_ROW[1]} for n in ("K-S0", "R-S0")} | {
   "R-S1": {**OLD_R, "axis6": OLD_AXIS6, "ceil6": (1724, 1724, 1379, 964, 964, 862)},
   "R-S2": {**OLD_R, "axis6": OLD_AXIS6, "ceil6": (1724, 1724, 1379, 1247, 1078, 862), "raise_mask": 0x020}}
+OLD_ROWS["R-S1-ALL"] = {**OLD_ROWS["R-S1"], "raise_mask": 0x7FE}
 
 
 @pytest.fixture(autouse=True)
@@ -281,6 +281,17 @@ def spec30s_rows(request, monkeypatch):
 
 class TestRows:
   """The cave's rows as they are now, each with its own speeds (angle_v6_rows.py, generated)."""
+
+  def test_every_set_gets_what_set_5_had(self):
+    # R-S1-ALL (every car) against R-S1 (set 5, a CX-5's): the sets it raises and the image number in rl6[0], and no limit or rate anywhere
+    a, b = angle_v6.V6_ROWS["R-S1-ALL"], angle_v6.V6_ROWS["R-S1"]
+    assert (a["raise_mask"], b["raise_mask"]) == (angle.V53_SET_MASK, 1 << 5) and {k for k in a if a[k] != b[k]} == {"raise_mask", "rl6"}
+    assert a["rl6"][1:] == b["rl6"][1:] and a["rl6"][0] - b["rl6"][0] == 1
+    assert angle.CLAMP_ROWS["R-S1-ALL"] == angle.CLAMP_ROWS["R-S1"]
+    for v in range(601):
+      for raised in (True, False):
+        assert angle_v6.applied_limit("R-S1-ALL", v, raised) == angle_v6.applied_limit("R-S1", v, raised), v
+        assert abs(angle_v6.applied_slew("R-S1-ALL", v, raised) - angle_v6.applied_slew("R-S1", v, raised)) <= 1, v
 
   def test_stocks_row_follows_stocks_table(self):
     # what the EPS holds unraised: at most 2 u under the stock firmware's own word, never over it
@@ -381,7 +392,7 @@ class TestTables:
     for cal_id, name in zip(angle.CAL_IDS_V6, angle.V6_IMAGES, strict=True):
       assert angle_v6.image_of((angle.V6_BUILD, cal_id)) == name
       assert angle.FIRMWARES[(angle.V6_BUILD, cal_id)] == "v6_" + name
-    assert angle_v6.image_of((0x15, angle.CAL_ID_R9G)) is None and angle_v6.image_of((0x16, 0x1234)) is None
+    assert angle_v6.image_of((0x15, 0x6ADB)) is None and angle_v6.image_of((0x16, 0x1234)) is None
     assert angle_v6.image_of(None) is None
 
   def test_s0_and_unraised_are_the_stock_line(self):
@@ -563,8 +574,19 @@ class TestWatch:
     r.step(page=lambda c: limit_frame(c, raised=False, c6_ok=False))
     assert (r.w.dlim, r.w.slew) == (angle_v6.applied_limit("R-S1", 120, False), 909)
 
+  @pytest.mark.parametrize("image", angle.V6_IMAGES)
+  @pytest.mark.parametrize("set_id", range(1, 11))
+  def test_the_limit_follows_the_epss_word_in_every_set(self, image, set_id):
+    # RAISED on the LIMIT page decides, whatever the set: never worked out here from the set or the image's mask
+    r = WatchRun(image)
+    r.step(page=lambda c: slow(c, Page.SPEED, payload=speed_payload(60.)), v_kph=60.)
+    for raised in (True, False):
+      r.step(page=lambda c, raised=raised: limit_frame(c, set_id=set_id, raised=raised))
+      assert r.w.image == image and r.w.dlim == angle_v6.applied_limit("R-S1", 120, raised)
+    assert angle_v6.applied_limit("R-S1", 120, True) > angle_v6.applied_limit("R-S1", 120, False)
+
   def test_no_image_no_ceiling(self):
-    fb = _ready_fb(build=0x15)
+    fb = _ready_fb(build=0x15, cal_id=0x6ADB)
     w = LimitWatch()
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(3, Page.SPEED, payload=speed_payload(50.))), (angle.FB_FAST_ADDR, fast(3))], speed=50.)
     w.update(fb, 50 / 3.6, 0., False)
@@ -674,7 +696,7 @@ class TestWatch:
     r.step(cnt=4 * stock)
     r.step(cnt=4 * (stock + 1))
     assert r.w.ceiling_over_frames == 1
-    fb = _ready_fb(build=0x15)
+    fb = _ready_fb(build=0x15, cal_id=0x6ADB)
     w = LimitWatch()
     w.update(fb, 50 / 3.6, 0., False, 4000.)
     assert w.ceiling_over_frames == 0
@@ -694,8 +716,9 @@ class V6EpsCar(AngleEpsCar):
   """The stack's EPS stand-in on build 0x16 with an image's CAL_ID, sending page LIMIT on TRIM sub-pages 3 and 5 with every
   flag cycling (RATE, ZONE, TWIN as a broken build would)."""
 
-  def __init__(self, image="R-S1"):
+  def __init__(self, image="R-S1", set_id=5):
     super().__init__()
+    self.set_id = set_id
     self.build, self.cal_id = angle.V6_BUILD, cal_of(image)
     self.sub = 0
     self.limits = 0
@@ -711,7 +734,7 @@ class V6EpsCar(AngleEpsCar):
       return super().page_payload(page)
     self.limits += 1
     n = self.limits
-    return limit_payload(set_id=5, env_k=(16 << (n % 6)), raised=n % 5 != 0, c6_ok=n % 7 != 0, zone=n % 2 == 0, twin=n % 3 == 0,
+    return limit_payload(set_id=self.set_id, env_k=(16 << (n % 6)), raised=n % 5 != 0, c6_ok=n % 7 != 0, zone=n % 2 == 0, twin=n % 3 == 0,
                          rel_x=n % 4, rate=n % 2 == 1)
 
 
@@ -725,7 +748,7 @@ def _phases():
 
 class TestNoEffect:
   @staticmethod
-  def _run(monkeypatch, mode):
+  def _run(monkeypatch, mode, **kw):
     watches = []
     init = LimitWatch.__init__
 
@@ -739,7 +762,7 @@ class TestNoEffect:
       def broken(self, *a):
         raise ZeroDivisionError
       monkeypatch.setattr(LimitWatch, "_update", broken)
-    recs = run(_phases(), sim=V6EpsCar())
+    recs = run(_phases(), sim=V6EpsCar(**kw))
     monkeypatch.undo()
     return recs, watches[-1]
 
@@ -751,6 +774,13 @@ class TestNoEffect:
     # the watch saw the pages and the flags, the image and its ceiling
     assert w.enabled and w.limit_pages > 10 and w.zone_pages and w.twin_pages and w.rate_pages and w.image == "R-S1"
     assert w.dlim is not None and w.rate_excursions >= 1
+
+  def test_both_images_steer_the_same_in_every_set(self, monkeypatch):
+    # what openpilot sends does not depend on the image or on the car's assist set
+    want, _ = self._run(monkeypatch, "on")
+    for image, set_id in (("R-S1-ALL", 5), ("R-S1-ALL", 1), ("R-S1-ALL", 10), ("R-S1", 8)):
+      recs, w = self._run(monkeypatch, "on", image=image, set_id=set_id)
+      assert recs == want and w.image == image, (image, set_id)
 
   @pytest.mark.parametrize("mode", ["off", "raise"])
   def test_outputs_do_not_depend_on_the_watch(self, monkeypatch, mode):

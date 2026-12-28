@@ -154,7 +154,7 @@ The EPS runs our own firmware and takes angle frames on 0x243 (protocol in `docs
 |---|---|
 | Only well-formed frames: every bit outside counter, mode and target pinned, checksum holds. Torque configs refuse every angle frame. | `TestMazdaTorqueConfigRejectsAngle` |
 | Upstream's vehicle-model angle limits, a 250 deg/s rate cap, and the EPS's absolute cap. | `test_lateral_accel_limit_exact`, `test_rate_cap_at_a_crawl`, `test_cap_at_a_crawl` |
-| DRIVE only on fresh EPS feedback (0x6B2) from a known firmware build and calibration (0x6B3), with a fresh wheel angle and speed. | the `test_gate_*` tests |
+| DRIVE only on fresh EPS feedback (0x219) from a known firmware build and calibration (0x6B3), with a fresh wheel angle and speed. | the `test_gate_*` tests |
 | Never a repeated counter. | `test_release_keeps_the_counter_rule` |
 | After openpilot stops: STANDBY only, for at most 100 ms or until the camera's next frame. | `test_release_window_boundary`, `test_release_ends_on_the_camera` |
 

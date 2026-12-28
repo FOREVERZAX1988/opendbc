@@ -271,17 +271,16 @@ class MazdaFlags(IntFlag):
   # it, older logs carry it.
   HAS_BSM = 32
 
-  # The KSD5 EPS with the in-EPS angle loop (wire protocol M1, angle.py): openpilot steers by angle.
+  # The KSD5 EPS with the in-EPS angle loop, V6 (V6_EPS_FW, wire protocol M1, angle.py): openpilot steers by angle.
   ANGLE_EPS = 128
 
   # Alpha long by radar teardown, the default: the radar is put in its programming session over UDS and
   # openpilot stands in for it (radar_session.py). Cleared where the driver picks the race (long_mode.py).
   RADAR_TEARDOWN = 256
 
-  # With ANGLE_EPS: the EPS answers V6's part number (V6_EPS_FW), so its build has to be V6's, and any other angle EPS's must not.
-  ANGLE_EPS_V6 = 1024
   # 512 was RACE_PCM until 2026-12: race_offered reads the engine part from carFw instead, since a cached
-  # CarParams from before the flag hid the radar method until the next car start. Do not reuse it.
+  # CarParams from before the flag hid the radar method until the next car start. 1024 was ANGLE_EPS_V6 while older angle
+  # firmware was driven too. Do not reuse either.
 
 
 class MazdaSafetyFlags(IntFlag):
@@ -299,7 +298,7 @@ class MazdaSafetyFlags(IntFlag):
   # the radar's ACC off and the car stopped. Never set by the car interface.
   RACE_PROBE = 32
   # The angle EPS (MazdaFlags.ANGLE_EPS): 0x243 carries M1 angle frames only, checked against the
-  # CX-5 2022 vehicle model and gated on the EPS's fresh 0x6B2.
+  # CX-5 2022 vehicle model and gated on the EPS's fresh 0x219.
   ANGLE = 64
 
 
@@ -387,18 +386,18 @@ TORQUE_TUNES = {
 STEER_TO_ZERO_EPS_FW = {
   b'K0A1-3210X-A-00\x00\x00\x00\x00\x00\x00\x00\x00\x00',  # CX-8 2023 (Japan)
   b'KBST-3210X-A-00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
-  b'KSD5+3210X+C+00\x00\x00\x00\x00\x00\x00\x00\x00\x00',  # the angle EPS: KSD5-3210X-C plus the angle loop
-  b'KSD5+3210X+D+00\x00\x00\x00\x00\x00\x00\x00\x00\x00',  # the same, V6 (build 0x16)
+  b'KSD5+3210X+C+00\x00\x00\x00\x00\x00\x00\x00\x00\x00',  # angle firmware from before V6: KSD5-3210X-C plus the angle loop, set up as that
+  b'KSD5+3210X+D+00\x00\x00\x00\x00\x00\x00\x00\x00\x00',  # the angle EPS, V6 (build 0x16)
   b'KSD5-3210X-C-00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
 }
 
-# The in-EPS angle loop on KSD5-3210X-C, wire protocol M1 (angle.py). One byte of the image turns every
-# F188 separator into '+'. F188 does not tell the builds up to 0x15 apart: the run-time check is the (BUILD, CAL_ID)
-# pair on the 0x6B3 IDENT page and LAYOUT 4 on every 0x6B3. Angle mode runs for an EPS on this list on any
-# Mazda (angle.ANGLE_MODEL_BODIES); with angle mode off it steers by torque as the stock KSD5-C. Any other
-# '+' EPS is dashcam only.
-# V6 raises the stock limit table, which torque steering would use past all of V6's own checks, and the EPS names its build only in angle
-# mode. So V6 has a number of its own: it never steers by torque (sunnypilot/car/mazda/angle_mode.py), and no openpilot from before it knows it.
+# The in-EPS angle loop on KSD5-3210X-C, wire protocol M1 (angle.py), under two part numbers. Any other EPS with '+' separators
+# is dashcam only.
+# V6 is the one openpilot steers by angle with, on any Mazda (angle.ANGLE_MODEL_BODIES); its build is checked at run time (the
+# (BUILD, CAL_ID) pair on the 0x6B3 IDENT page). It raises the stock limit table, which torque steering would use past all of its own
+# checks, so it never steers by torque (sunnypilot/car/mazda/angle_mode.py).
+# KSD5+3210X+C+00 is every angle firmware before it. With torque frames it behaves exactly like the stock image it was built from,
+# so it is set up as that until it is updated.
 V6_EPS_FW = b'KSD5+3210X+D+00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
 ANGLE_EPS_FW = {
   b'KSD5+3210X+C+00\x00\x00\x00\x00\x00\x00\x00\x00\x00',

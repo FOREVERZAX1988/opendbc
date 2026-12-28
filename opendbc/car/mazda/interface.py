@@ -58,13 +58,12 @@ class CarInterface(CarInterfaceBase):
       ret.minSteerSpeed = LKAS_LIMITS.DISABLE_SPEED * CV.KPH_TO_MS
       ret.flags |= MazdaFlags.LEGACY_FW_EPS.value
 
-    # A modified EPS image reports '+' separators. The angle EPS steers by angle on any Mazda; any other
-    # modified image is dashcam only: its torque behaviour is unknown here (angle.py, ANGLE_EPS_FW).
+    # A modified EPS image reports '+' separators. V6 steers by angle on any Mazda; the angle firmware before it is the stock
+    # image to torque steering and is set up as that (values.ANGLE_EPS_FW). Any other modified image is dashcam only: its torque
+    # behaviour is unknown here.
     if any(b'+' in fw for fw in eps_fw):
-      if not eps_fw.isdisjoint(ANGLE_EPS_FW):
+      if V6_EPS_FW in eps_fw:
         ret.flags |= MazdaFlags.ANGLE_EPS.value
-        if V6_EPS_FW in eps_fw:
-          ret.flags |= MazdaFlags.ANGLE_EPS_V6.value
         ret.steerControlType = structs.CarParams.SteerControlType.angle
         if str(candidate) in ANGLE_MODEL_BODIES:
           # the CX-5 2022's body on the CX-5 bodies the panda row was built for
@@ -75,7 +74,7 @@ class CarInterface(CarInterfaceBase):
           # steered with the fitted driving model (angle.py); the limits keep the row's own model (angle.get_safety_CP)
           ret.steerRatio, ret.tireStiffnessFactor = ANGLE_DRIVE_MODEL[str(candidate)]
         ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.ANGLE.value
-      else:
+      elif eps_fw.isdisjoint(ANGLE_EPS_FW):
         carlog.error({"event": "mazdaModifiedEps", "hint": "dashcamOnly: modified EPS firmware not supported on this platform",
                       "eps_fw": sorted(fw.decode(errors="replace") for fw in eps_fw)})
         ret.dashcamOnly = True

@@ -14,7 +14,7 @@ from opendbc.car.mazda import angle, angle_v6
 from opendbc.car.mazda.angle import AngleFeedback, Page, Reason
 from opendbc.car.mazda.angle_v6 import LawWarning, LawWatch
 from opendbc.car.mazda.tests.test_mazda_angle import _feed, _ready_fb, fast, slow, speed_payload
-from opendbc.car.mazda.tests.test_mazda_angle_stack import ThinEpsCar, _sine, phase, run
+from opendbc.car.mazda.tests.test_mazda_angle_stack import _sine, phase, run
 from opendbc.car.mazda.tests.test_mazda_angle_v6 import V6EpsCar
 from opendbc.safety.tests.libsafety import libsafety_py
 
@@ -27,7 +27,7 @@ def speed(c, suspect, kph=72., **kw):
 
 
 class TestBit:
-  @pytest.mark.parametrize("build", [None, *angle.BUILDS])
+  @pytest.mark.parametrize("build", [None, 0x15, *angle.BUILDS])
   def test_only_v6_has_it_and_nothing_else_moves(self, build):
     for kph in (0., 50.5, 130., 300.):
       for kw in ({}, {"bad": True}, {"held": True}, {"subst": True}):
@@ -54,7 +54,7 @@ class TestBit:
 
 class TestFeedback:
   def test_the_first_page_counts_and_it_stays(self):
-    fb = _ready_fb(build=angle.V6_BUILD)
+    fb = _ready_fb()
     assert not fb.law_suspect
     bad = bytearray(speed(3, True))
     bad[7] ^= 1
@@ -66,16 +66,16 @@ class TestFeedback:
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, payload=[angle.V6_BUILD, *angle.CAL_ID.to_bytes(2, "big")])), (angle.FB_FAST_ADDR, fast(0))])
     assert fb.law_suspect and not AngleFeedback().law_suspect    # a new run keeps it, a new drive does not
 
-  @pytest.mark.parametrize("build", [b for b in angle.BUILDS if b != angle.V6_BUILD])
-  def test_an_older_eps_never_says_it(self, build):
-    fb = _ready_fb(build=build)
-    addr = angle.FB_FAST_ADDRS[build]
-    _feed(fb, [(angle.FB_SLOW_ADDR, speed(3, True)), (addr, fast(3, Reason.TRACK_FAULT, armed=False, addr=addr))])
-    assert not fb.law_suspect and not fb.law_fault
+  @pytest.mark.parametrize("reason", [Reason.TRACK_FAULT, Reason.SLEW])
+  def test_an_older_eps_never_says_it(self, reason):
+    # refused as an old build, never as a V6 that ended steering
+    fb = _ready_fb(build=0x15, cal_id=0x6ADB)
+    _feed(fb, [(angle.FB_SLOW_ADDR, speed(3, True)), (angle.FB_FAST_ADDR, fast(3, reason, armed=False))])
+    assert not fb.law_suspect and not fb.law_fault and fb.permanent_fault and fb.cause == angle.Cause.BUILD_OLD
 
   def test_the_epss_own_tracking_check_counts_too(self):
     # it can end steering before a SPEED page has carried the bit
-    fb = _ready_fb(build=angle.V6_BUILD)
+    fb = _ready_fb()
     _feed(fb, [(angle.FB_FAST_ADDR, fast(angle.next_counter(fb.counter), Reason.TRACK_FAULT, armed=False))])
     assert fb.law_fault and not fb.law_suspect
 
@@ -84,7 +84,7 @@ class TestReason14:
   """REASON 14 SLEW on V6: another task wrote the torque word, or the angle limit's own check refused one. Its torque is gone and stays away."""
 
   def test_no_steering_until_the_restart(self):
-    fb = _ready_fb(build=angle.V6_BUILD)
+    fb = _ready_fb()
     _feed(fb, [(angle.FB_FAST_ADDR, fast(angle.next_counter(fb.counter), Reason.SLEW, armed=False, fault=True))])
     assert fb.law_fault
     for _ in range(400):                      # the EPS forgets its reason on the next STANDBY: this side does not
@@ -93,32 +93,26 @@ class TestReason14:
 
   def test_planted_without_the_rule_it_comes_back(self, monkeypatch):
     monkeypatch.setattr(angle, "V6_SLEW_IS_FINAL", False)
-    fb = _ready_fb(build=angle.V6_BUILD)
+    fb = _ready_fb()
     _feed(fb, [(angle.FB_FAST_ADDR, fast(angle.next_counter(fb.counter), Reason.SLEW, armed=False, fault=True))])
-    assert not fb.law_fault
-
-  @pytest.mark.parametrize("build", [b for b in angle.BUILDS if b != angle.V6_BUILD])
-  def test_the_older_builds_keep_theirs(self, build):
-    fb, addr = _ready_fb(build=build), angle.FB_FAST_ADDRS[build]
-    _feed(fb, [(addr, fast(3, Reason.SLEW, armed=False, fault=True, addr=addr))])
     assert not fb.law_fault
 
 
 class TestKeptOff:
   """steering_over goes into a param on openpilot's side, kept_off comes from it when the process starts again"""
 
-  @pytest.mark.parametrize("build", angle.BUILDS)
-  def test_only_v6_is_over_and_only_v6_takes_it_back(self, build):
+  @pytest.mark.parametrize("build,cal_id", [*angle.FIRMWARES, (0x15, 0x6ADB)])
+  def test_only_v6_is_over_and_only_v6_takes_it_back(self, build, cal_id):
     v6 = build == angle.V6_BUILD
     for lock in ("law_fault", "unasked_torque"):
-      fb = _ready_fb(build=build)
+      fb = _ready_fb(build=build, cal_id=cal_id)
       assert not fb.steering_over
       setattr(fb, lock, True)
       assert fb.steering_over == v6
-    fb = _ready_fb(build=build)
+    fb = _ready_fb(build=build, cal_id=cal_id)
     fb.kept_off, fb.firmware = True, None
-    _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, payload=[build, *angle.CAL_ID.to_bytes(2, "big")]))])
-    assert fb.law_fault == v6 or fb.firmware is None
+    _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, payload=[build, *cal_id.to_bytes(2, "big")]))])
+    assert fb.law_fault == v6
 
   def test_nothing_is_steered_on_the_way(self):
     fb = AngleFeedback()
@@ -261,7 +255,7 @@ class TestSteeringGoesOn:
     monkeypatch.setattr(angle, "V6_TRACK_FAULT_IS_SUSPECT", counts)
     r = phase(self.stop_and_go(None, fault=True), "engaged")
     assert r[149]["mode"] == angle.MODE_DRIVE and not any(x["mode"] == angle.MODE_DRIVE for x in r[165:200])
-    assert any(x["mode"] == angle.MODE_DRIVE for x in r[330:380]) is not counts     # v5.3: back after about a second
+    assert any(x["mode"] == angle.MODE_DRIVE for x in r[330:380]) is not counts     # without the rule: back after about a second
 
 
 class Listens:
@@ -281,18 +275,14 @@ class FallingEpsCar(Listens, SuspectEpsCar):
   pass
 
 
-class FallingV53Car(Listens, ThinEpsCar):
-  pass
-
-
 class TestNothingBringsTorqueBack:
   """From V6's own end (reason 15) on, longer than any healthy fall of its torque: openpilot sends STANDBY without a request in every frame, and
   the panda lets no frame of the camera through. So nothing on the bus asks the EPS for torque while it lets go."""
   FALL = 250            # car_specific.ANGLE_EPS_ENDED_FRAMES, after which openpilot ends lateral
 
   @staticmethod
-  def fall(v, desired, hand, cleared_after, v53=False):
-    sim = FallingV53Car().as_v53() if v53 else FallingEpsCar()
+  def fall(v, desired, hand, cleared_after):
+    sim = FallingEpsCar()
 
     def setup(s, i):
       s.state["driver_torque"] = hand if i >= 280 else 0
@@ -317,7 +307,8 @@ class TestNothingBringsTorqueBack:
       f = angle.decode_m1(ours[0])
       assert f["marker"] == angle.MARKER and f["mode"] == angle.MODE_STANDBY and f["req"] == angle.REQ_ZERO, r["i"]
 
-  def test_v53_does_come_back(self):
-    # so the check can fail: V5.3 steers again about a second later, as it always has
-    recs, _, first = self.fall(20., lambda i: 5., 0, 3, v53=True)
+  def test_planted_without_the_rule_it_comes_back(self, monkeypatch):
+    # so the check can fail: it steers again about a second later
+    monkeypatch.setattr(angle, "V6_TRACK_FAULT_IS_SUSPECT", False)
+    recs, _, first = self.fall(20., lambda i: 5., 0, 3)
     assert any(r["mode"] == angle.MODE_DRIVE for r in recs[first:first + self.FALL])
