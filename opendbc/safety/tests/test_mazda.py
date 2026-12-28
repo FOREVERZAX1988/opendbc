@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import random
 import re
 import unittest
 
@@ -1839,6 +1840,74 @@ class TestMazdaIgnition(common.CanIgnitionSafetyTest):
 
   def _ignition_msg(self, value, counter=None, bus=0):
     return make_msg(bus, 0x9E, dat=bytes([value << 5]) + b"\x00" * 7)
+
+  OFF_FRAMES = 5
+
+  def _hook(self, value, frames=1):
+    for _ in range(frames):
+      self.safety.ignition_can_hook(self._ignition_msg(value))
+    return self.safety.get_ignition_can(), self.safety.get_ignition_can_off()
+
+  def test_key_off(self):
+    # every state but run is a key-off by its fifth frame, and stays one until the first run frame
+    for value in set(self.IGNITION_VALUES) - self.IGNITION_ON_VALUES:
+      self.safety.init_tests()
+      self.assertEqual((True, False), self._hook(self._on))
+      self.assertEqual((False, False), self._hook(value, self.OFF_FRAMES - 1), value)
+      self.assertEqual((False, True), self._hook(value), value)
+      self.assertEqual((False, True), self._hook(value, 300), value)
+      self.assertEqual((True, False), self._hook(self._on))
+
+  def test_cranking_is_not_a_key_off(self):
+    # a CX-5 whose battery fell to 7 V while cranking: two frames of state 2 between run ones
+    self.safety.init_tests()
+    for _ in range(self.OFF_FRAMES):
+      self.assertFalse(self._hook(2, 2)[1])
+      self.assertEqual((True, False), self._hook(self._on))
+
+  def test_only_its_frames_change_the_key_off(self):
+    # with 0x9E gone and the rest of the bus alive, a drive is not a key-off and a key-off stays one
+    for value in (self._on, self._off):
+      self.safety.init_tests()
+      self._hook(self._on)
+      self._hook(value, self.OFF_FRAMES)
+      for msg in (make_msg(0, 0x9D, 8), make_msg(1, 0x9E, 8), make_msg(0, 0x9E, 7), make_msg(0, 0x202, dat=b"\xff" * 8)):
+        for _ in range(self.OFF_FRAMES):
+          self.safety.ignition_can_hook(msg)
+        self.assertEqual(value == self._off, self.safety.get_ignition_can_off())
+
+  def test_off_alone_is_not_a_key_off(self):
+    # only a car seen on goes off, so another car's 0x9E that never reads run leaves the ignition line alone
+    for value in set(self.IGNITION_VALUES) - self.IGNITION_ON_VALUES:
+      self.safety.init_tests()
+      self.assertEqual((False, False), self._hook(value, 300), value)
+
+  def test_init_clears_the_key_off(self):
+    self.safety.init_tests()
+    self._hook(self._on)
+    self.assertEqual((False, True), self._hook(self._off, self.OFF_FRAMES))
+    self.safety.init_tests()
+    self.assertFalse(self.safety.get_ignition_can_off())
+    self.assertEqual((False, False), self._hook(self._off, self.OFF_FRAMES), "the run frame before it is forgotten")
+
+  def test_a_vw_hybrid_never_reports_a_key_off(self):
+    # vw_mqb Getriebe_Hybrid_01: a checksum on byte 0, which reads run now and then, and a counter on byte 1
+    self.safety.init_tests()
+    rng, seen = random.Random(0), set()
+    for i in range(5000):
+      self.safety.ignition_can_hook(make_msg(0, 0x9E, dat=bytes([rng.randrange(256), i % 16]) + b"\x00" * 6))
+      seen.add(self.safety.get_ignition_can())
+      self.assertFalse(self.safety.get_ignition_can_off(), i)
+    self.assertEqual({True, False}, seen)
+
+  def test_byte_1_tells_mazda(self):
+    # 0, or 1 while the lane keep switch is pressed
+    for byte_1, off in ((0, True), (1, True), (2, False)):
+      self.safety.init_tests()
+      self._hook(self._on)
+      for _ in range(self.OFF_FRAMES):
+        self.safety.ignition_can_hook(make_msg(0, 0x9E, dat=bytes([self._off << 5, byte_1]) + b"\x00" * 6))
+      self.assertEqual(off, self.safety.get_ignition_can_off(), byte_1)
 
 
 class TestMazdaMrccOffCleanup(MazdaTjaButtonBase):
