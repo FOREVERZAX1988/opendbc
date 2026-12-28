@@ -101,6 +101,7 @@ class CarControllerParams:
   RACE_READ_ACCEL_STEP = 0.08
   RACE_ECHO_TOL = 0.1             # m/s2
   RACE_ECHO_WINDOW_T = 0.15       # s
+  RACE_FEW_HOLDS_ECHO_WINDOW_T = 0.22  # the same where the race seldom holds the bus: the PCM may be 6 frames longer on one of ours
   RACE_RADAR_TAKEN = 5            # echo frames
   RACE_RADAR_TAKEN_WINDOW_T = 1.0  # s
   RACE_FREEZE_T = 0.3             # s
@@ -300,6 +301,9 @@ class MazdaSafetyFlags(IntFlag):
   # The angle EPS (MazdaFlags.ANGLE_EPS): 0x243 carries M1 angle frames only, checked against the
   # CX-5 2022 vehicle model and gated on the EPS's fresh 0x219.
   ANGLE = 64
+  # With RADAR_RACE: the panda holds the bus for the race only once the PCM missed a frame, and seldom
+  # (RACE_FEW_HOLDS_PCM_PREFIXES, mazda_race.h MAZDA_RACE_HOLD_EVERY).
+  RACE_FEW_HOLDS = 128
 
 
 class WMI(StrEnum):
@@ -435,11 +439,21 @@ RACE_PLATFORMS = frozenset({CAR.MAZDA_CX5_2022, CAR.MAZDA_CX8_2023, CAR.MAZDA_CX
 # 18 races lost in 159 km (zoomlink e35248afdcdb8f0f): the hold was timed to a guessed read, let go ahead of a read that
 # came late, or was paused by two stray bus errors, and the panda does none of those since 2026-12-21.
 RACE_DENIED_PCM_PREFIXES: tuple[bytes, ...] = ()
+# Engine parts the race holds the bus for only once their echo shows a frame of ours missed (RACE_FEW_HOLDS). Only a PCM
+# that drops the radar's frame as a repeat of ours and keeps our last command: one that acts on it (SHBT-188K2) needs every
+# hold. PW67-188K2's echo never showed the radar's command or fell behind ours in 36,000 raced echoes (two drives), and its
+# radar ends cruise under a hold every cycle.
+RACE_FEW_HOLDS_PCM_PREFIXES: tuple[bytes, ...] = (b"PW67-188K2",)
 
 
 def race_denied(engine_fw: list[bytes]) -> bool:
   """Any engine part is one the race is known not to work on (RACE_DENIED_PCM_PREFIXES)."""
   return any(fw.startswith(RACE_DENIED_PCM_PREFIXES) for fw in engine_fw)
+
+
+def race_few_holds(engine_fw: list[bytes]) -> bool:
+  """Every engine part read is one the race seldom holds the bus for (RACE_FEW_HOLDS_PCM_PREFIXES)."""
+  return bool(engine_fw) and all(fw.startswith(RACE_FEW_HOLDS_PCM_PREFIXES) for fw in engine_fw)
 
 
 def g46l_radar(car_fw) -> bool:
@@ -480,6 +494,13 @@ class Buttons:
   SET_MINUS = 2
   RESUME = 3
   CANCEL = 4
+
+
+def race_echo_window_t(CP) -> float:
+  """How long ago a race frame that explains the PCM's echo may have been sent. Under RACE_FEW_HOLDS a missed frame is made up
+  for up to MAZDA_RACE_HOLD_EVERY of them later (mazda_race.h); at 0.15 s a moving command's echo then passed for the radar's."""
+  few = any(cfg.safetyParam & MazdaSafetyFlags.RACE_FEW_HOLDS for cfg in CP.safetyConfigs)
+  return CarControllerParams.RACE_FEW_HOLDS_ECHO_WINDOW_T if few else CarControllerParams.RACE_ECHO_WINDOW_T
 
 
 def radar_race(CP) -> bool:

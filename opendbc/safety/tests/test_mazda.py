@@ -1247,6 +1247,26 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
     self.assertEqual(list(plain.read_us), list(slot.read_us))
     self.assertEqual(list(plain.keep_addrs), list(slot.keep_addrs))
 
+  def test_few_holds_is_the_same_race(self):
+    plain = self.safety.safety_race_slot()
+    self.assertEqual(0, plain.hold_every)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, RACE | MazdaSafetyFlags.RACE_FEW_HOLDS)
+    slot = self.safety.safety_race_slot()
+    self.assertEqual(6, slot.hold_every)
+    fields = ("addr", "bus", "delay_us", "max_age_us", "period_us", "beacon_addr", "hold_addr", "hold_gap_us",
+              "hold_after_us", "hold_lead_us", "echo_addr", "echo_byte", "probe")
+    self.assertEqual([getattr(plain, f) for f in fields], [getattr(slot, f) for f in fields])
+    self.assertEqual(list(plain.read_us), list(slot.read_us))
+    self.assertEqual(list(plain.keep_addrs), list(slot.keep_addrs))
+    # the parked test holds nothing either way, and without the race there is no slot
+    self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, RACE | MazdaSafetyFlags.RACE_FEW_HOLDS | MazdaSafetyFlags.RACE_PROBE)
+    self.assertTrue(self.safety.safety_race_slot().probe)
+    for param in (MazdaSafetyFlags.RACE_FEW_HOLDS, MazdaSafetyFlags.LONG | MazdaSafetyFlags.RACE_FEW_HOLDS):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, param)
+      self.assertEqual(libsafety_py.ffi.NULL, self.safety.safety_race_slot())
+      self.assertFalse(self.safety.safety_a.setup.mazda_race_few_holds)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, RACE)
+
   def test_probe_needs_the_race(self):
     for param in (MazdaSafetyFlags.RACE_PROBE, MazdaSafetyFlags.EPS_HW | MazdaSafetyFlags.RACE_PROBE,
                   MazdaSafetyFlags.LONG | MazdaSafetyFlags.RACE_PROBE,

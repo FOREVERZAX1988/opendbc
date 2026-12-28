@@ -38,6 +38,9 @@
 #define MAZDA_PARAM_RACE_PROBE 32U
 // The angle EPS (mazda_angle.h, MazdaSafetyFlags.ANGLE): 0x243 carries M1 angle frames only.
 #define MAZDA_PARAM_ANGLE 64U
+// With RADAR_RACE: this car's PCM keeps openpilot's last command through a read of the radar's frame, so the race holds the
+// bus only once the PCM's echo shows it missed one (mazda_race_slot).
+#define MAZDA_PARAM_RACE_FEW_HOLDS 128U
 // sunnypilot safety param: the TJA button is the MADS lateral switch
 #define MAZDA_PARAM_SP_TJA_BUTTON 1U
 

@@ -18,7 +18,8 @@ from opendbc.car.mazda.carstate import CarState
 from opendbc.car.mazda.tests.conftest import (CRZ_CTRL, CRZ_INFO, DBC_NAME, RADAR_STATIC, car_interface, car_params, eps_fw, frames, packer, pcm_fw,
                                               set_up_car,
                                               parse_frame, step, step_teardown)
-from opendbc.car.mazda.values import CAR, DBC, RACE_PLATFORMS, STEER_TO_ZERO_EPS_FW, CarControllerParams, MazdaFlags, MazdaSafetyFlags
+from opendbc.car.mazda.values import CAR, DBC, RACE_PLATFORMS, STEER_TO_ZERO_EPS_FW, CarControllerParams, MazdaFlags, MazdaSafetyFlags, \
+  race_echo_window_t
 from opendbc.sunnypilot.car.mazda.long_mode import HOLD_KEPT, HOLD_PARAM, HOLD_RACE_FAILED, RADAR_MODE_PARAM, RADAR_MODE_RACE, STOCK_CRUISE_PARAM, \
   LongOffer, apply_long_mode, car_long_offer
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
@@ -453,6 +454,21 @@ class TestLongModeToggle:
   def test_the_diesels_race(self, platform, part):
     eps = eps_fw(sorted(STEER_TO_ZERO_EPS_FW)[0])
     assert offer(car_params(platform, alpha_long=True, car_fw=eps + [pcm_fw(part)])).stock_switch
+
+  @pytest.mark.parametrize(("parts", "few"), [
+    ([b'PW67-188K2-E\x00\x00'], True), ([b'PX2G-188K2-H\x00\x00'], False),
+    # a PCM that acts on a repeated counter needs every hold
+    ([b'SHBT-188K2-F\x00\x00'], False), ([b'PW67-188K2-E\x00\x00', b'SHBT-188K2-F\x00\x00'], False),
+  ])
+  def test_few_holds_only_on_the_pcm_that_keeps_our_command(self, parts, few):
+    CP = car_params(alpha_long=True, teardown=False, car_fw=[pcm_fw(p) for p in parts])
+    param = CP.safetyConfigs[0].safetyParam
+    assert param & MazdaSafetyFlags.RADAR_RACE
+    assert bool(param & MazdaSafetyFlags.RACE_FEW_HOLDS) == few
+    P = CarControllerParams
+    assert race_echo_window_t(CP) == (P.RACE_FEW_HOLDS_ECHO_WINDOW_T if few else P.RACE_ECHO_WINDOW_T)
+    CP = car_params(alpha_long=True, teardown=True, car_fw=[pcm_fw(p) for p in parts])
+    assert not CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.RACE_FEW_HOLDS
 
   def test_teardown_replaces_the_race(self):
     CP = car_params(alpha_long=True, teardown=True)

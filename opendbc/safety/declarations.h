@@ -228,6 +228,8 @@ typedef struct {
 // where (read_us[0] is the read inside the burst). With echo_addr set, the receiver reports the value it took, and the
 // panda finds the read from the cycles whose frame was not taken (race_echo says whether a frame of ours was), then holds
 // the bus across that read instead.
+// A receiver that drops the sender's frame as a repeat of ours, and keeps our last one, loses nothing by a missed read while
+// openpilot asks for the same. With hold_every set the bus is held only once its echo shows it behind our frames, and rarely.
 // A hold keeps every frame above hold_addr off the bus with the sender's. keep_addrs names frames on the bus a hold must
 // not hold back: one due ahead of it goes out first, the hold waiting for it as long as the read still comes after ours
 // (the panda's race_bus_hold.h).
@@ -249,6 +251,7 @@ typedef struct {
   uint8_t echo_byte;       // the byte of it that moves whenever the value it took does
   uint32_t read_us[RACE_READS];  // where the read can fall, this long before the beacon's start; [0] is inside the burst, 0 ends the list
   uint32_t keep_addrs[RACE_KEEPS];  // standard IDs a hold waits for rather than hold back; 0 ends the list
+  uint32_t hold_every;     // 0: a hold in every cycle at risk; else only while the echo shows a frame of ours missed, one in this many cycles
   bool probe;              // raced with no bus hold, for the parked test that finds the read
 } RaceSlot;
 
@@ -541,6 +544,7 @@ typedef struct {
   bool mazda_radar_race;
   bool mazda_longitudinal;  // radar-teardown longitudinal
   bool mazda_race_probe;  // parked race calibration
+  bool mazda_race_few_holds;  // the race's bus holds wait for a missed frame (mazda_race_slot)
   bool mazda_tja_button;  // declared by the driver: the TJA button owns lateral and MRCC no longer drives the main edge
   bool mazda_eps_hw;
   bool mazda_angle;  // the angle EPS: 0x243 carries M1 angle frames only

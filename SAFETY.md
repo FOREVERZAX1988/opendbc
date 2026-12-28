@@ -15,6 +15,7 @@ param bit and its own file, so you can review one at a time.
 | `RADAR_RACE` (8) | `modes/mazda_race.h`, panda `race*.h` | longitudinal with the stock radar left on, with its bus hold | yes, alpha |
 | `LONG` (1) | `modes/mazda_teardown.h` | longitudinal with the radar switched off over UDS | yes, alpha |
 | `ANGLE` (64) | `modes/mazda_angle.h` | angle steering on a modified EPS firmware | yes, opt-in |
+| `RACE_FEW_HOLDS` (128) | `modes/mazda_race.h`, panda `race_bus_hold.h` | with `RADAR_RACE`: the bus held only once the PCM missed a frame | not yet driven |
 
 `LONG` and `RADAR_RACE` exclude each other: with both set, neither runs. `ANGLE` combines with either. Bit 16
 selected the race's bus hold, which now runs on every PCM, and bit 32 was a bench calibration mode: both are ignored. `mazda_common.h` holds what the files share.
@@ -82,6 +83,12 @@ ours right behind it, past the burst.
 Frames of other ECUs with IDs below 0x21B beat ours, so the hold covers a radar frame due up to about 3 ms ahead of the
 burst (`hold_gap_us`). The read is inside the burst only on a PCM that powered up that way (q = 19); on another it sits
 elsewhere in the 20 ms cycle, on a free bus, and the hold has to be timed to it instead.
+
+On one PCM (PW67, `RACE_FEW_HOLDS`) the radar ended cruise under a hold every cycle. That PCM keeps openpilot's last
+command through a read of the radar's frame, so with the bit set the panda holds the bus only while the PCM's echo
+shows none of our last 5 frames, and at most one cycle in 6 (`hold_every`). The bit changes when the bus is held and nothing a
+frame carries. The cost is time: where the radar's frame sits on the read, a changed command can be up to 9 frames
+(0.18 s) late, which in simulation left a brake building at 5 m/s3 up to 0.6 m/s2 short. Tests: `test_few_holds_is_the_same_race`, and panda's `tests/test_race_few_holds.py`.
 
 The panda measures where it is (`race_cal.h`) on the only frames it can lose without consequence: those a stopped car's
 radar sends with its cruise off (`mazda_race_idle`, both copies), which the PCM echoes in CRZ_EVENTS and acts on none of.

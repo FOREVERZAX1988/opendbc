@@ -10,7 +10,7 @@ from opendbc.car.mazda.angle_v6 import LawWarning, LawWatch, LimitWatch
 from opendbc.car.mazda.coast import CoastModel
 from opendbc.car.mazda.radar_session import RadarSessionManager
 from opendbc.car.mazda.unasked_torque import UnaskedTorque
-from opendbc.car.mazda.values import DBC, GAS_PRESSED_HOLD, GAS_PRESSED_ON, LKAS_LIMITS, CarControllerParams, MazdaFlags, radar_race, \
+from opendbc.car.mazda.values import DBC, GAS_PRESSED_HOLD, GAS_PRESSED_ON, LKAS_LIMITS, CarControllerParams, MazdaFlags, race_echo_window_t, radar_race, \
   radar_teardown
 from opendbc.sunnypilot.car.mazda.carstate_ext import CarStateExt
 from opendbc.sunnypilot.car.mazda.mads import MadsCarState
@@ -31,8 +31,6 @@ ANGLE_OWN_FRAME_FRAMES = round(CarControllerParams.ANGLE_OWN_FRAME_T / DT_CTRL)
 STEER_REFUSED_ALERT_FRAMES = round(CarControllerParams.STEER_REFUSED_ALERT_T / DT_CTRL)
 # The panda turned away one of our 0x243 frames this recently: the camera's frames are the ones reaching the EPS.
 LKAS_TX_BLOCKED_FRAMES = 10
-# The race frames the panda sent this long ago still explain the PCM's echo (values.RACE_*).
-RACE_ECHO_WINDOW_FRAMES = round(CarControllerParams.RACE_ECHO_WINDOW_T / DT_CTRL)
 RACE_RADAR_TAKEN_WINDOW_FRAMES = round(CarControllerParams.RACE_RADAR_TAKEN_WINDOW_T / DT_CTRL)
 RACE_FREEZE_FRAMES = round(CarControllerParams.RACE_FREEZE_T / DT_CTRL)
 RACE_SETTLE_FRAMES = round(CarControllerParams.RACE_SETTLE_T / DT_CTRL)
@@ -132,8 +130,9 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # cycle's race and radar accels over the echo's window; per cycle, the echoes of the radar's
     # command; how long the echo has been stale; how long the race has run free of the gas.
     self.race_frames_this_update: list[float] = []
-    self.race_accels: deque[list[float]] = deque(maxlen=RACE_ECHO_WINDOW_FRAMES + 1)
-    self.radar_accels: deque[list[float]] = deque(maxlen=RACE_ECHO_WINDOW_FRAMES + 1)
+    echo_window_frames = round(race_echo_window_t(CP) / DT_CTRL)
+    self.race_accels: deque[list[float]] = deque(maxlen=echo_window_frames + 1)
+    self.radar_accels: deque[list[float]] = deque(maxlen=echo_window_frames + 1)
     self.race_radar_taken: deque[int] = deque(maxlen=RACE_RADAR_TAKEN_WINDOW_FRAMES)
     self.race_echo_stale = False
     self.race_stale_frames = 0

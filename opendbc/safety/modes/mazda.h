@@ -341,6 +341,7 @@ static safety_config mazda_init(uint16_t param) {
   safety_setup.mazda_radar_race = radar_race && !longitudinal;
   safety_setup.mazda_longitudinal = longitudinal && !radar_race;
   safety_setup.mazda_race_probe = safety_setup.mazda_radar_race && GET_FLAG(param, MAZDA_PARAM_RACE_PROBE);
+  safety_setup.mazda_race_few_holds = safety_setup.mazda_radar_race && GET_FLAG(param, MAZDA_PARAM_RACE_FEW_HOLDS);
   safety_setup.mazda_eps_hw = GET_FLAG(param, MAZDA_PARAM_EPS_HW);
   safety_setup.mazda_tja_button = GET_FLAG(safety_setup.current_safety_param_sp, MAZDA_PARAM_SP_TJA_BUTTON);
   safety_setup.mazda_angle = GET_FLAG(param, MAZDA_PARAM_ANGLE);
