@@ -304,6 +304,8 @@ class MazdaSafetyFlags(IntFlag):
   # With RADAR_RACE: the panda holds the bus for the race only once the PCM missed a frame, and seldom
   # (RACE_FEW_HOLDS_PCM_PREFIXES, mazda_race.h MAZDA_RACE_HOLD_EVERY).
   RACE_FEW_HOLDS = 128
+  # Lets the vehicle page's tire reads through to 0x720 (MAZDA_PARAM_TPMS in mazda_common.h)
+  TPMS = 256
 
 
 class WMI(StrEnum):

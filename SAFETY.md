@@ -16,6 +16,7 @@ param bit and its own file, so you can review one at a time.
 | `LONG` (1) | `modes/mazda_teardown.h` | longitudinal with the radar switched off over UDS | yes, alpha |
 | `ANGLE` (64) | `modes/mazda_angle.h` | angle steering on a modified EPS firmware | yes, opt-in |
 | `RACE_FEW_HOLDS` (128) | `modes/mazda_race.h`, panda `race_bus_hold.h` | with `RADAR_RACE`: the bus held only once the PCM missed a frame | not yet driven |
+| `TPMS` (256) | `modes/mazda.h` | the vehicle page's tire reads over UDS to 0x720 | yes, every Mazda |
 
 `LONG` and `RADAR_RACE` exclude each other: with both set, neither runs. `ANGLE` combines with either. Bit 16
 selected the race's bus hold, which now runs on every PCM, and bit 32 was a bench calibration mode: both are ignored. `mazda_common.h` holds what the files share.
@@ -167,6 +168,22 @@ The EPS runs our own firmware and takes angle frames on 0x243 (protocol in `docs
 
 The EPS's telemetry is read through `rx_unchecked`: when it is missing, DRIVE stays out but the mode stays valid.
 
+## Tire reads (`TPMS`)
+
+Mazda does not broadcast tire pressures. While the driver has the vehicle page open, openpilot asks the instrument
+cluster at 0x720 for them with UDS ReadDataByIdentifier: eight reads over 2 s, again every 30 s
+(`opendbc/sunnypilot/car/mazda/tpms.py`). The replies come on 0x728. 0x720 is in every TX list, with no relay check, but the
+tx hook passes only this one frame, on the main bus, with the bit. Nothing limits the rate: the read changes nothing in
+the car. Tests are in `TestMazdaTpmsSafety`.
+
+| Rule | Test |
+|---|---|
+| `03 22 2A DD 00 00 00 00` passes on bus 0 in every mode, DD a tire DID (0x05-0x08 pressure, 0x0A-0x0D temperature). | `test_tire_reads_pass_with_the_bit` |
+| Every other DID is refused. | `test_every_other_did_is_refused` |
+| Any other ISO-TP length, service or padding byte is refused. | `test_any_other_byte_refuses_the_read` |
+| A shorter frame, another bus and every other diagnostic address are refused. | `test_other_lengths_buses_and_addresses_are_refused` |
+| Without the bit nothing goes to 0x720; no other bit selects it. | `test_refused_without_the_bit` |
+
 ## What looks off
 
 Nothing here is fixed yet unless it says so.
@@ -252,4 +269,5 @@ make into libsafety (3.2 M calls), with the state fields each call changed, and 
 
 Behaviour changes show up the same way. The standstill rule for the programming session changed only the UDS
 allowlist test and fuzz cases with `LONG`. The hold check changed no call, only how many bytes the redundancy test
-flips (the setup struct gained a field).
+flips (the setup struct gained a field). The tire reads changed only the TX list lengths, the setup struct's new field and
+the state the new tests leave for the next one.

@@ -1646,6 +1646,83 @@ class TestMazdaRadarTeardownSafety(TestMazdaEpsSafety, common.LongitudinalAccelS
     self.assertFalse(self._tx(common.make_msg(0, 0x764, 8, bytes.fromhex("023e800000000000"))))
 
 
+TPMS_DIDS = (0x05, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D)  # 0x2A05-08 pressure, 0x2A0A-0D air temperature
+
+
+def tire_read(did: int, bus: int = 0, addr: int = 0x720, length: int = 8):
+  """One ReadDataByIdentifier the way the vehicle page sends it: a single ISO-TP frame with zero padding."""
+  return common.make_msg(bus, addr, length, bytes([0x03, 0x22, 0x2A, did, 0, 0, 0, 0])[:length])
+
+
+class TestMazdaTpmsSafety(common.SafetyTestBase):
+  """The vehicle page's tire reads to 0x720: one shape of frame, on the main bus, and only with the TPMS bit."""
+
+  # every TX list the mode builds: stock, radar teardown, the radar race, the angle EPS
+  MODES = (0, MazdaSafetyFlags.LONG, MazdaSafetyFlags.RADAR_RACE, RACE | MazdaSafetyFlags.RACE_FEW_HOLDS, MazdaSafetyFlags.ANGLE,
+           MazdaSafetyFlags.LONG | MazdaSafetyFlags.ANGLE, MazdaSafetyFlags.RADAR_RACE | MazdaSafetyFlags.ANGLE)
+
+  def setUp(self):
+    self.packer = CANPackerSafety("mazda_2017")
+    self.safety = libsafety_py.libsafety
+    self._init(MazdaSafetyFlags.TPMS | MazdaSafetyFlags.EPS_HW)
+
+  def _init(self, param):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, param)
+    self.safety.init_tests()
+
+  def _init_mode(self, mode):
+    self._init(MazdaSafetyFlags.TPMS | MazdaSafetyFlags.EPS_HW | mode)
+
+  def test_tire_reads_pass_with_the_bit(self):
+    # the reads need neither longitudinal nor controls
+    for mode in self.MODES:
+      with self.subTest(mode=mode):
+        self._init_mode(mode)
+        for did in TPMS_DIDS:
+          self.assertTrue(self._tx(tire_read(did)), f"{did=:#x}")
+
+  def test_every_other_did_is_refused(self):
+    others = [(0x2A, did) for did in range(0x100) if did not in TPMS_DIDS]
+    others += [(page, did) for page in range(0x100) if page != 0x2A for did in (0x05, 0x0A)]
+    for mode in self.MODES:
+      with self.subTest(mode=mode):
+        self._init_mode(mode)
+        for page, did in others:
+          self.assertFalse(self._tx(common.make_msg(0, 0x720, 8, bytes([0x03, 0x22, page, did, 0, 0, 0, 0]))), f"{page:02x}{did:02x}")
+
+  def test_any_other_byte_refuses_the_read(self):
+    """The ISO-TP length, the service and the four padding bytes, each at every other value."""
+    good = bytes([0x03, 0x22, 0x2A, 0x05, 0, 0, 0, 0])
+    for mode in self.MODES:
+      with self.subTest(mode=mode):
+        self._init_mode(mode)
+        for i in (0, 1, 4, 5, 6, 7):
+          for value in set(range(0x100)) - {good[i]}:
+            dat = good[:i] + bytes([value]) + good[i + 1:]
+            self.assertFalse(self._tx(common.make_msg(0, 0x720, 8, dat)), dat.hex())
+
+  def test_other_lengths_buses_and_addresses_are_refused(self):
+    for mode in self.MODES:
+      with self.subTest(mode=mode):
+        self._init_mode(mode)
+        for did in TPMS_DIDS:
+          for length in range(4, 8):
+            self.assertFalse(self._tx(tire_read(did, length=length)), f"{length=}")
+          for bus in (1, 2):
+            self.assertFalse(self._tx(tire_read(did, bus=bus)), f"{bus=}")
+          for addr in (*range(0x700, 0x720), *range(0x721, 0x800), 0x18DA20F1):
+            self.assertFalse(self._tx(tire_read(did, addr=addr)), f"{addr=:#x}")
+
+  def test_refused_without_the_bit(self):
+    # the retired bits and the neighbouring one select nothing here
+    for param in (0, *RETIRED_PARAMS, MazdaSafetyFlags.EPS_HW, RACE, RACE | MazdaSafetyFlags.RACE_FEW_HOLDS,
+                  MazdaSafetyFlags.LONG | MazdaSafetyFlags.EPS_HW, MazdaSafetyFlags.ANGLE | MazdaSafetyFlags.EPS_HW):
+      with self.subTest(param=param):
+        self._init(param)
+        for did in TPMS_DIDS:
+          self.assertFalse(self._tx(tire_read(did)))
+
+
 class MazdaTjaButtonBase(common.SafetyTestBase):
   """MADS on, the TJA button declared (or not) through the sunnypilot safety param."""
 
