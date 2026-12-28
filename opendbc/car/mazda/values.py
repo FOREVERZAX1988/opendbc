@@ -429,14 +429,14 @@ GAS_PRESSED_HOLD = 16
 # (docs/zoompilot/mazda-longitudinal.md). Stored unpadded and matched with nulls stripped.
 
 # The race holds the bus on every PCM, Denso or Mitsubishi (why: mazda_race.h, mazda_race_slot).
-# The platforms where the race is openpilot longitudinal's default, with no alpha switch (long_mode.py): the ones
-# it has been driven on. Fleet (zoomlink, 2026-12-20): about 1,800 km on 17 cars and 13 engine parts since the hold
-# fix of 2026-12-17 with no race lost: CX-5 2022-25 (15 cars: PW8G, PW67, PXFG and the PX2 letter series), Mazda 3
-# (PYKB-188K2-B, 708 km), CX-9 2021 (PXM7-188K2-E), CX-8 (SH32-188K2-B). No petrol Mazda 6 has raced yet: a car
-# the race does not work on is found by its first drives (the race trial, sunnypilot selfdrive/car/race_trial.py)
-# and goes back to the radar teardown under alpha long. The older bodies stay under alpha long, the race a choice
-# there, untested. Any of them needs a steer-to-zero EPS first (long_capable).
-RACE_PLATFORMS = frozenset({CAR.MAZDA_CX5_2022, CAR.MAZDA_CX8_2023, CAR.MAZDA_CX9_2021, CAR.MAZDA_3, CAR.MAZDA_6})
+# The platforms where the race is openpilot longitudinal's default, with no alpha switch (long_mode.py). Fleet
+# (zoomlink, 2026-12-20): about 1,800 km on 17 cars and 13 engine parts since the hold fix of 2026-12-17 with no race
+# lost: CX-5 2022-25 (15 cars: PW8G, PW67, PXFG and the PX2 letter series), Mazda 3 (PYKB-188K2-B, 708 km), CX-9 2021
+# (PXM7-188K2-E), CX-8 (SH32-188K2-B). The CX-5 2017-21 (added 2026-12-28) and the petrol Mazda 6 are not in that
+# count: a car the race does not work on is found by its first drives (the race trial, sunnypilot
+# selfdrive/car/race_trial.py) and goes back to the radar teardown under alpha long. The older bodies stay under
+# alpha long, the race a choice there, untested. Any of them needs a steer-to-zero EPS first (long_capable).
+RACE_PLATFORMS = frozenset({CAR.MAZDA_CX5, CAR.MAZDA_CX5_2022, CAR.MAZDA_CX8_2023, CAR.MAZDA_CX9_2021, CAR.MAZDA_3, CAR.MAZDA_6})
 # Engine parts the race is known not to work on (the PCM takes the radar's command or freezes): not offered there,
 # on any platform. None now. SHBT-188K2-F (Mazda 6 diesel, the SH07-188K2-W code, which SH08-188K2-W shares) was, with
 # 18 races lost in 159 km (zoomlink e35248afdcdb8f0f): the hold was timed to a guessed read, let go ahead of a read that
