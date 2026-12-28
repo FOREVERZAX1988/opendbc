@@ -178,8 +178,7 @@ class Cause(IntEnum):
   # the EPS reads the car's assist set word as invalid (not 1..10, or its decode inconsistent): never arms (permanent once
   # confirmed)
   SET_INVALID = 24
-  # V6 with openpilot's "steer by angle" switched off: it never steers by torque (values.V6_EPS_FW), so not at all (permanent)
-  ANGLE_MODE_OFF = 25
+  # 25 was V6 with "steer by angle" off, while that did not steer at all. Do not reuse.
 
 # The causes that clear by themselves: the EPS re-arms on its own after a call gap or a state fault, and the next STANDBY
 # takes it back to DRIVE. Every other cause can last indefinitely (no telemetry, an EPS fault, the angle or the speed
@@ -662,7 +661,6 @@ class AngleFeedback:
     self.ref_losses = 0               # 0x219 frames with REF_LATCHED 0: the reference the EPS steers in was dropped
     self.build_ok = False             # an IDENT page with a listed build
     self.build_bad = False            # a good 0x6B3 this code does not speak: sticky
-    self.angle_mode_off = False       # carstate: V6, and the driver has switched "steer by angle" off
     self.bad_build: int | None = None # the BUILD of the first IDENT page with another BUILD (same LAYOUT)
     self.cal_bad = False              # an IDENT page with a listed build and another CAL_ID: sticky
     self.firmware: tuple[int, int] | None = None  # (BUILD, CAL_ID) once an IDENT page names the listed pair
@@ -971,7 +969,7 @@ class AngleFeedback:
     """The EPS's side, what the panda also checks: a fresh 0x219 with ARMED, REF_LATCHED and no FAULT, the
     right build. (THETA against 0x082 is the EPS's own ANGLE_MISMATCH, reason 9, latched.)"""
     return (self.fresh and self.fast["armed"] and self.fast["ref_latched"] and not self.fast["fault"] and self.build_ok
-            and not self.angle_mode_off and not self.build_bad and not self.cal_bad and not self.protocol_bad and not self.cal_invalid
+            and not self.build_bad and not self.cal_bad and not self.protocol_bad and not self.cal_invalid
             and not self.track_fault_stuck and not self.motor_mode_held and not self.set_invalid
             and self.stand_down_cause is None)
 
@@ -1081,8 +1079,6 @@ class AngleFeedback:
   @property
   def cause(self) -> Cause:
     """The first reason, in this order, that DRIVE is not available on the feedback's side; NONE if it is."""
-    if self.angle_mode_off:
-      return Cause.ANGLE_MODE_OFF
     if self.bad_build is not None:
       # the EPS's software and this side's are from different revisions: which one to update
       return Cause.BUILD_OLD if self.bad_build < V6_BUILD else Cause.BUILD_NEW
@@ -1145,9 +1141,8 @@ class AngleFeedback:
   def permanent_fault(self) -> bool:
     """Nothing this ignition can fix: a build or layout this code does not speak, a reason-12 frame that breaks the
     counter rule, a calibration not on the list, a calibration the EPS refuses (CAL_INVALID), a TRACK_FAULT the EPS
-    holds until power-off (track_fault_stuck), the confirmed motor-mode latch or invalid assist set word, or V6 with
-    angle mode switched off."""
-    return (self.angle_mode_off or self.build_bad or self.protocol_bad or self.cal_bad or self.cal_invalid or self.track_fault_stuck
+    holds until power-off (track_fault_stuck), or the confirmed motor-mode latch or invalid assist set word."""
+    return (self.build_bad or self.protocol_bad or self.cal_bad or self.cal_invalid or self.track_fault_stuck
             or self.motor_mode_held or self.set_invalid)
 
 

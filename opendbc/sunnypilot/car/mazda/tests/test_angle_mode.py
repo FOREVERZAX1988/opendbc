@@ -4,7 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-How each angle EPS is set up: V6 (KSD5+3210X+D+00) by angle or not at all, the firmware before it (KSD5+3210X+C+00) as the stock torque EPS it
+How each angle EPS is set up: V6 (KSD5+3210X+D+00) by angle, or by torque as the stock unit
+with the "steer by angle" switch off, the firmware before it (KSD5+3210X+C+00) as the stock torque EPS it
 was built from, whatever the "steer by angle" switch says.
 """
 import pytest
@@ -12,11 +13,9 @@ import pytest
 from opendbc.car import structs
 from opendbc.car.car_helpers import get_car
 from opendbc.car.mazda import angle
-from opendbc.car.mazda.angle import Cause
 from opendbc.car.mazda.interface import CarInterface
 from opendbc.car.mazda.values import CAR, MazdaFlags, MazdaSafetyFlags
-from opendbc.sunnypilot.car.mazda.angle_mode import ANGLE_MODE_PARAM, angle_eps_fitted, angle_eps_outdated
-from opendbc.sunnypilot.car.mazda.values import MazdaFlagsSP
+from opendbc.sunnypilot.car.mazda.angle_mode import ANGLE_MODE_PARAM, angle_eps_fitted, angle_eps_outdated, steers_by_torque
 
 OLD_ANGLE_FW = b'KSD5+3210X+C+00' + b'\x00' * 9
 STOCK_FW = b'KSD5-3210X-C-00' + b'\x00' * 9
@@ -70,7 +69,6 @@ def test_the_eps_before_v6_steers_by_torque_whatever_the_switch_says(params_list
   CP = CI.CP
   assert CP.steerControlType == structs.CarParams.SteerControlType.torque and not CP.dashcamOnly
   assert not CP.flags & MazdaFlags.ANGLE_EPS and not CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.ANGLE
-  assert not CI.CP_SP.flags & MazdaFlagsSP.V6_ANGLE_MODE_OFF and not CI.CS.angle_fb.angle_mode_off
   assert CI.CP_SP == stock.CP_SP
   # carFw keeps what the EPS reported, for the alert and the updater; nothing else tells the two cars apart
   assert [fw.fwVersion for fw in CP.carFw] == [OLD_ANGLE_FW, ENGINE_FW]
@@ -96,27 +94,57 @@ def test_which_eps_is_fitted_needs_a_mazda_eps():
       assert not angle_eps_fitted(CP) and not angle_eps_outdated(CP)
 
 
-# ---- V6 never steers by torque: a part number of its own, and with the switch off no steering at all ----
+# ---- V6: by angle, or by torque as the stock unit with the switch off ----
 
 @pytest.mark.parametrize("reader", [False, True])
 @pytest.mark.parametrize("platform", list(CAR))
-@pytest.mark.parametrize("params_list,off", [*((p, False) for p in SWITCH_ON), *((p, True) for p in SWITCH_OFF)])
-def test_v6_is_the_angle_eps_whatever_the_switch_says(platform, params_list, off, reader):
-  CI = _car(V6_FW, params_list, platform, reader=reader)
-  CP = CI.CP
+@pytest.mark.parametrize("params_list", SWITCH_ON)
+def test_v6_steers_by_angle_by_default(platform, params_list, reader):
+  CP = _car(V6_FW, params_list, platform, reader=reader).CP
   assert CP.flags & MazdaFlags.ANGLE_EPS and not CP.dashcamOnly
   assert CP.steerControlType == structs.CarParams.SteerControlType.angle
   assert CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.ANGLE            # where the panda lets no torque request through
-  assert bool(CI.CP_SP.flags & MazdaFlagsSP.V6_ANGLE_MODE_OFF) is off
-  assert CI.CS.angle_fb.angle_mode_off is off and CI.CS.angle_fb.permanent_fault is off
-  assert (CI.CS.angle_fb.cause == Cause.ANGLE_MODE_OFF) is off
   assert angle_eps_fitted(CP) and not angle_eps_outdated(CP)
   # the measured delay from the start (the firmware's own number follows on carStateSP once it reports)
   assert CP.steerActuatorDelay == pytest.approx(angle.STEER_ACTUATOR_DELAY) == pytest.approx(0.18)
 
 
+@pytest.mark.parametrize("reader", [False, True])
+@pytest.mark.parametrize("alpha_long", [False, True])
+@pytest.mark.parametrize("platform", list(CAR))
+@pytest.mark.parametrize("params_list", SWITCH_OFF)
+def test_v6_with_the_switch_off_is_the_stock_torque_unit(platform, params_list, alpha_long, reader):
+  CI, stock = (_car(eps, params_list, platform, alpha_long, reader) for eps in (V6_FW, STOCK_FW))
+  CP = CI.CP
+  assert CP.steerControlType == structs.CarParams.SteerControlType.torque and not CP.dashcamOnly
+  assert not CP.flags & MazdaFlags.ANGLE_EPS and not CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.ANGLE
+  assert CI.CC.angle_sender is None and not CI.CS.angle_eps
+  # every other field, the tune and the panda's limits included, is the stock KSD5-3210X-C-00 unit's; carFw keeps what the EPS reported,
+  # so the switch stays on the settings screen
+  assert CI.CP_SP == stock.CP_SP
+  assert [fw.fwVersion for fw in CP.carFw] == [V6_FW, ENGINE_FW] and angle_eps_fitted(CP)
+  a, b = CP.to_dict(), stock.CP.to_dict()
+  assert a.pop("carFw") != b.pop("carFw") and a == b
+
+
+@pytest.mark.parametrize("last_start", [SWITCH_ON[1], SWITCH_OFF[2]])
+@pytest.mark.parametrize("value,torque", [(True, False), (None, False), (False, True)])
+def test_the_torque_settings_follow_v6s_switch_not_the_last_start(last_start, value, torque):
+  CP = _car(V6_FW, last_start).CP
+  assert steers_by_torque(CP, {ANGLE_MODE_PARAM: value}.get) is torque
+
+
+@pytest.mark.parametrize("value", [True, False, None])
+def test_the_switch_changes_no_other_car(value):
+  get = {ANGLE_MODE_PARAM: value}.get
+  SCT = structs.CarParams.SteerControlType
+  assert steers_by_torque(_car(STOCK_FW, []).CP, get) and steers_by_torque(_car(OLD_ANGLE_FW, []).CP, get)
+  assert not steers_by_torque(None, get)
+  for sct in (SCT.torque, SCT.angle):
+    assert steers_by_torque(structs.CarParams(brand="tesla", steerControlType=sct), get) is (sct == SCT.torque)
+
+
 @pytest.mark.parametrize("params_list", [*SWITCH_ON, *SWITCH_OFF])
 def test_the_stock_eps_and_the_switch(params_list):
-  CI = _car(STOCK_FW, params_list)
-  assert not CI.CP.flags & MazdaFlags.ANGLE_EPS and not CI.CP_SP.flags & MazdaFlagsSP.V6_ANGLE_MODE_OFF
-  assert not CI.CS.angle_fb.angle_mode_off
+  CP = _car(STOCK_FW, params_list).CP
+  assert not CP.flags & MazdaFlags.ANGLE_EPS and CP.steerControlType == structs.CarParams.SteerControlType.torque

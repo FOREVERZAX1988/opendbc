@@ -400,10 +400,11 @@ STEER_TO_ZERO_EPS_FW = {
 # The in-EPS angle loop on KSD5-3210X-C, wire protocol M1 (angle.py), under two part numbers. Any other EPS with '+' separators
 # is dashcam only.
 # V6 is the one openpilot steers by angle with, on any Mazda (angle.ANGLE_MODEL_BODIES); its build is checked at run time (the
-# (BUILD, CAL_ID) pair on the 0x6B3 IDENT page). It raises the stock limit table, which torque steering would use past all of its own
-# checks, so it never steers by torque (sunnypilot/car/mazda/angle_mode.py).
+# (BUILD, CAL_ID) pair on the 0x6B3 IDENT page). With angle mode off it is set up as the stock image (sunnypilot/car/mazda/angle_mode.py):
+# it raises the stock limit table for its own loop only, and holds a torque frame's request to the stock line (eps-cfw camera_v6).
 # KSD5+3210X+C+00 is every angle firmware before it. With torque frames it behaves exactly like the stock image it was built from,
 # so it is set up as that until it is updated.
+KSD5_STOCK_EPS_FW = b'KSD5-3210X-C-00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
 V6_EPS_FW = b'KSD5+3210X+D+00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
 ANGLE_EPS_FW = {
   b'KSD5+3210X+C+00\x00\x00\x00\x00\x00\x00\x00\x00\x00',

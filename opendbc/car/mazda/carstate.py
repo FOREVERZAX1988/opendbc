@@ -187,8 +187,6 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # panda refused, and how long the controller has wanted DRIVE and could not send it.
     self.angle_eps = bool(CP.flags & MazdaFlags.ANGLE_EPS)
     self.angle_fb = AngleFeedback()
-    if self.angle_eps:
-      self.angle_fb.angle_mode_off = bool(CP_SP.flags & MazdaFlagsSP.V6_ANGLE_MODE_OFF)
     self.angle_watch = LimitWatch()   # V6's log-only checks (angle_v6.py): nothing here reads it
     self.angle_law = LawWatch()       # V6: how the driver is told of a suspect steering law
     self.angle_law_warning = LawWarning.OFF

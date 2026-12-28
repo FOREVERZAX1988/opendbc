@@ -3,7 +3,8 @@
 Status, 2026-12-27: one firmware is accepted, V6 (BUILD 0x16, part number `KSD5+3210X+D+00`) with CAL_ID 0x3FB6 (every assist
 set raised) or 0x1A15 (set 5 only, on cars since 2026-12-24), telemetry layout 5, the fast frame on 0x219 where this page says
 0x6B2. Any earlier build is refused with `BUILD_OLD`, and an EPS that reports the earlier part number `KSD5+3210X+C+00` is set up
-as the stock torque EPS it was built from. The rest of this page is history.
+as the stock torque EPS it was built from. With "steer by angle" off V6 is set up as that too and steers by torque
+(`angle_mode.car_fw_for_params`). The rest of this page is history.
 
 Status, 2026-12-11: superseded in part. One firmware is accepted, BUILD 0x11 (v4, revision 2.9) with CAL_ID 0x13B7,
 on the standard angle path (`angle.AngleFeedback` / `angle.AngleSender`). The older builds (0x0A, 0x0C, 0x0D, 0x10)
@@ -54,7 +55,7 @@ The modified image reports F188 `KSD5+3210X+C+00` (stock `KSD5-3210X-C-00`). The
 - any other EPS version with a `+` in it, or the angle image in any other body: `dashcamOnly`. The panda row is the CX-5 2022's vehicle model, and an unknown modified image's torque behaviour is unknown.
 - every stock EPS: unchanged.
 
-V6 (build 0x16) reports `KSD5+3210X+D+00` instead. Its raised limit table would be used by torque steering past all of its own checks, and the EPS names its build only in angle mode, so the part number has to say it: with angle mode off V6 stays set up as the angle EPS (whose panda mode lets no torque request through) and openpilot does not steer (`Cause.ANGLE_MODE_OFF`, permanent). An openpilot from before V6 does not know the number: dashcam only. Build 0x16 under `+C+`, or an older build under `+D+`, is refused as an unknown calibration.
+V6 (build 0x16) reports `KSD5+3210X+D+00` instead. It raises the stock limit table for its own loop. A torque frame (no marker) puts it in stock mode, where its code holds the request to the stock line below 110 km/h, and from there up both tables are the same (eps-cfw `camera_v6`). So with angle mode off it is set up as the stock `KSD5-3210X-C-00` and steers by torque. An openpilot from before V6 does not know the number: dashcam only. Build 0x16 under `+C+`, or an older build under `+D+`, is refused as an unknown calibration.
 
 F188 is the same for every other build of the angle image, so the firmware is checked at run time, on both the car side and the panda: DRIVE needs a 0x6B3 IDENT page whose (`BUILD`, `CAL_ID`) pair is on the list (`angle.FIRMWARES` and `mazda.h` `mazda_angle_firmware_known`, the same pairs: 0x0A revision 2.5.3 with 0xF272 cal_target_r5, and 0x0C revision 2.6.x with 0x7D80 cal_target_r8n or (revision 2.6.4's chosen tuning) 0xDAA2 cal_target_r8q; r8p (0x7ED5) is refused; 0x0C changes only the EPS's loop law and calibration format, nothing on the wire). Build and calibration are checked together, so a listed `CAL_ID` on the other listed build is refused. Any other build is refused (`BUILD_OLD` below 0x0A, `BUILD_NEW` above 0x0C, `BUILD` between, so 0x0B revision 2.5.4 too), and any other pair, among them cal_fd_r5 (0x5F86) and cal_target_r8k (0xA07B), is refused and sticky like a wrong build, car side `steerFaultPermanent` with `Cause.CAL_UNKNOWN`. Every 0x6B3 must be `LAYOUT 4` (layout 3 is revision 2.2's), a page layout 4 has (0-5), and IDENT if its counter is 0 (a run starts with IDENT). Any other 0x6B3 blocks DRIVE until the panda mode is set again (car side: `steerFaultPermanent`). A revision 1 EPS (layout 1) fails this on its first 0x6B3.
 

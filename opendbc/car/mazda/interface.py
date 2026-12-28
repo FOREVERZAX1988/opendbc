@@ -58,8 +58,9 @@ class CarInterface(CarInterfaceBase):
       ret.minSteerSpeed = LKAS_LIMITS.DISABLE_SPEED * CV.KPH_TO_MS
       ret.flags |= MazdaFlags.LEGACY_FW_EPS.value
 
-    # A modified EPS image reports '+' separators. V6 steers by angle on any Mazda; the angle firmware before it is the stock
-    # image to torque steering and is set up as that (values.ANGLE_EPS_FW). Any other modified image is dashcam only: its torque
+    # A modified EPS image reports '+' separators. V6 steers by angle on any Mazda (with angle mode off it comes in
+    # here as the stock image, angle_mode.car_fw_for_params); the angle firmware before it is the stock image to torque steering
+    # and is set up as that (values.ANGLE_EPS_FW). Any other modified image is dashcam only: its torque
     # behaviour is unknown here.
     if any(b'+' in fw for fw in eps_fw):
       if V6_EPS_FW in eps_fw:
