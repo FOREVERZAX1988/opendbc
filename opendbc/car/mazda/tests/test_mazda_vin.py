@@ -22,6 +22,16 @@ UNKNOWN_TRANS_FW = b'ZZ99-7777X-Z-99' + b'\x00' * 9
 # an Oceania export VIN (real report): no model year, so it never decodes
 OCEANIA_VIN = 'JM0TC2WLA00202380'
 CX9_2021_ENGINE = FW_VERSIONS[CAR.MAZDA_CX9_2021][(Ecu.engine, 0x7e0, None)][0]
+# the 2016 Japan-market Atenza as logged: the 2.2 diesel on its factory EPS, a 2018-type camera and radar fitted.
+# Japan-market cars report a chassis number, so it sends no VIN
+ATENZA_FW = {
+  (Ecu.eps, 0x730): b'G46D-3210X-B-00' + b'\x00' * 9,
+  (Ecu.engine, 0x7e0): b'SHBT-188K2-F' + b'\x00' * 12,
+  (Ecu.fwdRadar, 0x764): b'K131-67XK2-A' + b'\x00' * 12,
+  (Ecu.abs, 0x760): b'GBVH-437K2-B' + b'\x00' * 12,
+  (Ecu.fwdCamera, 0x706): b'GSH7-67XK2-S' + b'\x00' * 12,
+  (Ecu.transmission, 0x7e1): b'SHBW-21PS1-B' + b'\x00' * 12,
+}
 
 
 def swap_fw(eps=DONOR_EPS_FW, engine=UNKNOWN_ENGINE_FW, trans=UNKNOWN_TRANS_FW) -> list:
@@ -104,6 +114,7 @@ class TestMazdaVinMatch:
 
   @pytest.mark.parametrize("wmi, chassis_code, year_code", [
     ('JM1', 'BP', 'K'),  # Mazda 3 2019+
+    ('JM1', 'GJ', 'G'),  # a 2016 Mazda 6: the one known car has a 2018-type camera and radar fitted, a stock one is untested
     ('JM3', 'DM', 'N'),  # CX-30
     ('JM3', 'KE', 'H'),  # a CX-5 KE past the last supported model year
     ('7MM', 'VA', 'P'),  # CX-50
@@ -172,6 +183,18 @@ class TestMatchFwToCarVinFallback:
     exact_match, matches = match_fw_to_car(stock, make_vin('JM3', 'TC', 'M'))
     assert exact_match
     assert matches == {str(CAR.MAZDA_CX9_2021)}
+
+  def test_reported_atenza_exact_matches(self):
+    exact_match, matches = match_fw_to_car([car_fw(ecu, addr, fw) for (ecu, addr), fw in ATENZA_FW.items()], VIN_UNKNOWN)
+    assert exact_match
+    assert matches == {str(CAR.MAZDA_6)}
+
+  def test_diesel_mazda_6_with_a_donor_eps_matches_without_a_vin(self):
+    # the donor EPS breaks the exact match: the engine and the ABS name the body, whatever the transmission reports
+    swapped = {**ATENZA_FW, (Ecu.eps, 0x730): DONOR_EPS_FW, (Ecu.transmission, 0x7e1): UNKNOWN_TRANS_FW}
+    exact_match, matches = match_fw_to_car([car_fw(ecu, addr, fw) for (ecu, addr), fw in swapped.items()], VIN_UNKNOWN)
+    assert not exact_match
+    assert matches == {str(CAR.MAZDA_6)}
 
   def test_reported_ke_exact_matches_on_its_body_ecus(self):
     # the 2016.5 report: a 2022 CX-5 EPS swap riding on first-generation body ECUs.

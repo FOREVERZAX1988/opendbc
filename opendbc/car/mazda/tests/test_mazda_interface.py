@@ -59,6 +59,7 @@ EPS_PROJECTIONS = {
   "cx9": (CAR.MAZDA_CX9, None, False, False),
   "mazda3": (CAR.MAZDA_3, None, False, False),
   "mazda6": (CAR.MAZDA_6, None, False, False),
+  "mazda6_2016_stock_eps": (CAR.MAZDA_6, b'G46D-3210X-B-00' + b'\x00' * 9, False, False),
   # the first-generation radar speaks no track dialect: the swap lifts the floor, no teardown is offered
   "ke": (CAR.MAZDA_CX5_KE, None, False, False),
   "ke_swapped_eps": (CAR.MAZDA_CX5_KE, SWAPPED_EPS_FW, True, False),

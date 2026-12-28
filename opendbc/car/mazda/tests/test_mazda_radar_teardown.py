@@ -580,10 +580,15 @@ class TestLongOffer:
     assert offer(CP, False) == LongOffer(alpha_switch=True, radar_method=True, untested=True)
     assert not CP.openpilotLongitudinalControl
 
-  def test_no_longitudinal_on_a_stock_older_eps(self):
-    CP = set_up_car(CAR.MAZDA_3, alpha_long=True, car_fw=eps_fw(b'KJ01-3210X-G-00\x00\x00\x00\x00\x00\x00\x00\x00\x00') + [pcm_fw()])
-    assert offer(CP) == LongOffer()
-    assert not CP.openpilotLongitudinalControl and not CP.alphaLongitudinalAvailable
+  @pytest.mark.parametrize(("candidate", "eps", "pcm"), [
+    (CAR.MAZDA_3, b'KJ01-3210X-G-00', b'PYKB-188K2-B'),
+    (CAR.MAZDA_6, b'G46D-3210X-B-00', b'SHBT-188K2-F'),  # the 2016 diesel
+  ])
+  def test_no_longitudinal_on_a_stock_older_eps(self, candidate, eps, pcm):
+    for params in ({}, {HOLD_PARAM: HOLD_KEPT, RADAR_MODE_PARAM: RADAR_MODE_RACE}):
+      CP = set_up_car(candidate, alpha_long=True, car_fw=eps_fw(eps + b'\x00' * 9) + [pcm_fw(pcm + b'\x00' * 12)], params=params)
+      assert offer(CP, **params) == LongOffer()
+      assert not CP.openpilotLongitudinalControl and not CP.alphaLongitudinalAvailable
 
   def test_the_offer_reads_from_a_car_set_up_any_way(self):
     # the settings pages hold the last start's CarParams, and a setting may have changed since
