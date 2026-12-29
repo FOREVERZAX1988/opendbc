@@ -124,6 +124,7 @@ class CANParser:
 
     self.vl: dict[int | str, dict[str, float]] = VLDict(self)
     self.vl_all: dict[int | str, dict[str, list[float]]] = {}
+    self.dat: dict[int, bytes] = {}
     self.ts_nanos: dict[int | str, dict[str, int]] = {}
     self.addresses: set[int] = set()
     self.message_states: dict[int, MessageState] = {}
@@ -237,6 +238,7 @@ class CANParser:
         state = self.message_states.get(address)
         if state is None or len(dat) > 64:
           continue
+        self.dat[address] = dat
         if state.parse(t, dat):
           if address not in updated_addrs:
             self._updated_lists.extend(state.all_vals)

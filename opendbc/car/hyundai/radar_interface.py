@@ -296,7 +296,7 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
 
     track_group_ready = self.rcp is not None and self.trigger_msg in self.updated_messages
     if track_group_ready:
-      ret = self._update(self.updated_messages)
+      ret = self._update(self.rcp, self.updated_messages)
       self.updated_messages.clear()
     elif self.corner_objects_available:
       # Corner objects arrive at their own rate; publish them even on frames where the
@@ -312,7 +312,7 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
     self.updated_corner_objects_180.clear()
     return ret
 
-  def _update(self, updated_messages):
+  def _update(self, rcp, updated_messages):
     ret = structs.RadarData()
     if self.rcp is None:
       return ret

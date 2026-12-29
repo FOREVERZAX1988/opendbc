@@ -125,7 +125,7 @@ class RadarInterface(RadarInterfaceBase):
     elif self.CP.carFingerprint in PT_RADAR_CAR:
       self._update_pt(self.updated_tracks)
     elif self.CP.carFingerprint in RADAR_CAR:
-      self._update(self.updated_tracks)
+      self._update(self.rcp, self.updated_tracks)
     self.updated_tracks.clear()
 
     ret = structs.RadarData()
@@ -225,7 +225,7 @@ class RadarInterface(RadarInterfaceBase):
     elif track_id in self.pts:
       del self.pts[track_id]
 
-  def _update(self, updated_tracks):
+  def _update(self, rcp, updated_messages):
     point_id = 0
     for addr in range(self.radar_start_addr, self.radar_start_addr + self.radar_msg_count):
       track = self.rcp.vl[f"RADAR_TRACK_{addr:x}"]
