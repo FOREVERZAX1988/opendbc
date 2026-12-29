@@ -6,7 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 
 Which V6 image is meant (2026-12-22). openpilot knows an EPS by build and CAL_ID, and CAL_ID is a checksum of the calibration alone: the same
 calibration under other code, or with another ROM torque table, looks the same. So one image stands behind each listed CAL_ID, by its sha256,
-and nothing that was confirmed for an older version, or for a placeholder, counts for it. EPS_V6_FREEZE=1 is the freeze's run.
+and nothing that was confirmed for an older version counts for it. EPS_V6_FREEZE=1 is the freeze's run.
 """
 import hashlib
 import json
@@ -20,29 +20,22 @@ import pytest
 
 from opendbc.car.mazda import angle, angle_v6, unasked_torque
 from opendbc.car.mazda.tests import test_mazda_angle as helpers, v6_image
-from opendbc.car.mazda.tests.conftest import FREEZE
 from opendbc.car.mazda.values import V6_EPS_FW
 
-OTHERS = {angle.CAL_ID_R9G, angle.CAL_ID_R9C, angle.CAL_ID_UNFROZEN}
+OLD = {0xFA90, 0x6ADB, 0x6222, 0xFFFF}               # V5.1 and V5.2, V5.3, and what stood in for V6 and V5.3 before their images
 
 
-def test_a_placeholder_or_one_named_image():
-  """Never something in between: a real CAL_ID without its image, or a sha beside the placeholder. At the freeze only the second counts."""
-  if angle.CAL_ID_V6_PLACEHOLDER in angle.CAL_IDS_V6:
-    assert not FREEZE, "the placeholder 0x6222 is still listed: a V6 image nobody released would be steered"
-    assert angle.CAL_IDS_V6 == (angle.CAL_ID_V6_PLACEHOLDER,) and angle.V6_IMAGE_SHA256 == {}
-  else:
-    assert set(angle.V6_IMAGE_SHA256) == set(angle.CAL_IDS_V6) and len(set(angle.V6_IMAGE_SHA256.values())) == len(angle.CAL_IDS_V6)
-    assert all(len(s) == 64 and int(s, 16) and s == s.lower() for s in angle.V6_IMAGE_SHA256.values())
-  assert angle.CAL_ID_V6_PLACEHOLDER == 0x6222 and not OTHERS & set(angle.CAL_IDS_V6)
+def test_one_named_image_behind_each_cal_id():
+  assert set(angle.V6_IMAGE_SHA256) == set(angle.CAL_IDS_V6) and len(set(angle.V6_IMAGE_SHA256.values())) == len(angle.CAL_IDS_V6)
+  assert all(len(s) == 64 and int(s, 16) and s == s.lower() for s in angle.V6_IMAGE_SHA256.values())
+  assert not OLD & set(angle.CAL_IDS_V6)
+  # every set raised (the one the updater installs), then the one on cars since 2026-12-24
+  assert {c: s[:16] for c, s in angle.V6_IMAGE_SHA256.items()} == {0x3FB6: "59f571e2d2d318f9", 0x1A15: "19393dc82d1a3173"}
+  assert angle.CAL_ID == angle.CAL_IDS_V6[0] == 0x3FB6 and angle.BUILDS == (angle.V6_BUILD,) == (0x16,)
 
 
 def test_the_curve_of_the_epss_own_fall_is_there():
   """What HOLD THE WHEEL / Steering fault compares with after V6's own end (unasked_torque.V6_END_FALL). From the designer."""
-  if unasked_torque.V6_END_FALL is None:
-    why = "curve missing: V6's healthy fall after its own end, without a hand, with one, and with CANCEL"
-    assert not FREEZE and angle.CAL_ID_V6_PLACEHOLDER in angle.CAL_IDS_V6, why
-    pytest.xfail(why)
   assert set(unasked_torque.V6_END_FALL) == {"no hand", "hand", "cancel"}
   for curve in unasked_torque.V6_END_FALL.values():
     t, u = zip(*curve, strict=True)
@@ -50,10 +43,7 @@ def test_the_curve_of_the_epss_own_fall_is_there():
 
 
 def test_the_curve_is_the_final_images():
-  if unasked_torque.V6_END_FALL_PROVISIONAL:
-    why = "curve provisional: V6's fall after its own end is k20's, not the final image's"
-    assert not FREEZE and angle.CAL_ID_V6_PLACEHOLDER in angle.CAL_IDS_V6, why
-    pytest.xfail(why)
+  assert not unasked_torque.V6_END_FALL_PROVISIONAL
 
 
 def image(cal_id, code=b"", item_i=0) -> bytes:
@@ -102,7 +92,7 @@ def test_a_real_image_is_known_once_its_number_is_listed(monkeypatch):
 @pytest.mark.parametrize("img,why", [
   (image(0x1234, code=b"other code"), "is not the one meant by CAL_ID 0x1234"),         # the same calibration, so the same CAL_ID
   (image(0x1235), "is not listed"),
-  (image(0x6222), "is the placeholder's"),
+  (image(0x6222), "is not listed"),
   (image(0x1234, item_i=1), "asks for item I"),
 ])
 def test_any_other_is_found(released, img, why):

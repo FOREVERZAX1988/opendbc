@@ -1822,6 +1822,19 @@
     ],
     "package": "Smart Cruise Control (SCC)"
   },
+  "Hyundai Kona Electric (without HDA II) 2024-27": {
+    "platform": "HYUNDAI_KONA_EV_2ND_GEN",
+    "make": "Hyundai",
+    "brand": "hyundai",
+    "model": "Kona Electric (without HDA II)",
+    "year": [
+      "2024",
+      "2025",
+      "2026",
+      "2027"
+    ],
+    "package": "Smart Cruise Control (SCC)"
+  },
   "Hyundai Kona Electric Non-SCC 2019": {
     "platform": "HYUNDAI_KONA_EV_NON_SCC",
     "make": "Hyundai",
@@ -2100,6 +2113,17 @@
     ],
     "package": "All"
   },
+  "Hyundai Tucson Plug-in Hybrid (without HDA II) 2025-26": {
+    "platform": "HYUNDAI_TUCSON_4TH_GEN",
+    "make": "Hyundai",
+    "brand": "hyundai",
+    "model": "Tucson Plug-in Hybrid (without HDA II)",
+    "year": [
+      "2025",
+      "2026"
+    ],
+    "package": "Smart Cruise Control (SCC)"
+  },
   "Hyundai Veloster 2019-20": {
     "platform": "HYUNDAI_VELOSTER",
     "make": "Hyundai",
@@ -2166,6 +2190,16 @@
       "2023"
     ],
     "package": "Smart Cruise Control (SCC)"
+  },
+  "Kia Carnival (with HDA II, Australia only) 2025": {
+    "platform": "KIA_CARNIVAL_4TH_GEN",
+    "make": "Kia",
+    "brand": "hyundai",
+    "model": "Carnival (with HDA II, Australia only)",
+    "year": [
+      "2025"
+    ],
+    "package": "Highway Driving Assist II"
   },
   "Kia Carnival (without HDA II) 2025-26": {
     "platform": "KIA_CARNIVAL_4TH_GEN",
@@ -2289,6 +2323,17 @@
       "2019"
     ],
     "package": "No Smart Cruise Control (Non-SCC)"
+  },
+  "Kia K4 (without HDA II) 2025-26": {
+    "platform": "KIA_K4_2025",
+    "make": "Kia",
+    "brand": "hyundai",
+    "model": "K4 (without HDA II)",
+    "year": [
+      "2025",
+      "2026"
+    ],
+    "package": "Smart Cruise Control (SCC)"
   },
   "Kia K5 2021-24": {
     "platform": "KIA_K5_2021",
@@ -2771,7 +2816,7 @@
     ],
     "package": "All"
   },
-  "Lexus IS 2022-24": {
+  "Lexus IS 2022-25": {
     "platform": "LEXUS_IS_TSS2",
     "make": "Lexus",
     "brand": "toyota",
@@ -2779,7 +2824,8 @@
     "year": [
       "2022",
       "2023",
-      "2024"
+      "2024",
+      "2025"
     ],
     "package": "All"
   },
@@ -3914,6 +3960,16 @@
       "2020",
       "2021",
       "2022"
+    ],
+    "package": "All"
+  },
+  "Toyota Corolla Cross Hybrid (Taiwan only) 2026": {
+    "platform": "TOYOTA_COROLLA_TSS2",
+    "make": "Toyota",
+    "brand": "toyota",
+    "model": "Corolla Cross Hybrid (Taiwan only)",
+    "year": [
+      "2026"
     ],
     "package": "All"
   },

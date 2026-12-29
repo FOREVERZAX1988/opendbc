@@ -16,9 +16,10 @@ from opendbc.car import Bus, DT_CTRL
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.carstate import CarState
 from opendbc.car.mazda.tests.conftest import (CRZ_CTRL, CRZ_INFO, DBC_NAME, RADAR_STATIC, car_interface, car_params, eps_fw, frames, packer, pcm_fw,
-                                              set_up_car,
+                                              radar_fw, set_up_car,
                                               parse_frame, step, step_teardown)
-from opendbc.car.mazda.values import CAR, DBC, RACE_PLATFORMS, STEER_TO_ZERO_EPS_FW, CarControllerParams, MazdaFlags, MazdaSafetyFlags
+from opendbc.car.mazda.values import CAR, DBC, RACE_PLATFORMS, STEER_TO_ZERO_EPS_FW, CarControllerParams, MazdaFlags, MazdaSafetyFlags, \
+  race_echo_window_t
 from opendbc.sunnypilot.car.mazda.long_mode import HOLD_KEPT, HOLD_PARAM, HOLD_RACE_FAILED, RADAR_MODE_PARAM, RADAR_MODE_RACE, STOCK_CRUISE_PARAM, \
   LongOffer, apply_long_mode, car_long_offer
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
@@ -48,6 +49,7 @@ SETTLE_T = CarControllerParams.FSC_SETTLE_T
 GUARD_T = CarControllerParams.STOCK_RADAR_GUARD_T
 ACK_GUARD_T = CarControllerParams.STOCK_RADAR_ACK_GUARD_T
 PROGRAMMING_ACK = bytes.fromhex("065002001901f400")  # route 00000025 t+10.538
+G46L = radar_fw(b'G46L-67XA1-C' + b'\x00' * 12)  # the radar longitudinal needs on a body without a radar bus
 
 
 def t_ns(i):
@@ -431,7 +433,7 @@ class TestLongModeToggle:
     assert not CP.radarUnavailable
 
   def test_the_race_is_untested_off_its_platforms(self):
-    CP = car_params(CAR.MAZDA_CX5, alpha_long=True, car_fw=eps_fw(sorted(STEER_TO_ZERO_EPS_FW)[0]))
+    CP = car_params(CAR.MAZDA_CX5_KE, alpha_long=True, car_fw=eps_fw(sorted(STEER_TO_ZERO_EPS_FW)[0]) + [G46L])
     assert offer(CP).radar_method and offer(CP).untested
     # and still races where the driver picks it
     param = CP.safetyConfigs[0].safetyParam
@@ -453,6 +455,21 @@ class TestLongModeToggle:
   def test_the_diesels_race(self, platform, part):
     eps = eps_fw(sorted(STEER_TO_ZERO_EPS_FW)[0])
     assert offer(car_params(platform, alpha_long=True, car_fw=eps + [pcm_fw(part)])).stock_switch
+
+  @pytest.mark.parametrize(("parts", "few"), [
+    ([b'PW67-188K2-E\x00\x00'], True), ([b'PX2G-188K2-H\x00\x00'], False),
+    # a PCM that acts on a repeated counter needs every hold
+    ([b'SHBT-188K2-F\x00\x00'], False), ([b'PW67-188K2-E\x00\x00', b'SHBT-188K2-F\x00\x00'], False),
+  ])
+  def test_few_holds_only_on_the_pcm_that_keeps_our_command(self, parts, few):
+    CP = car_params(alpha_long=True, teardown=False, car_fw=[pcm_fw(p) for p in parts])
+    param = CP.safetyConfigs[0].safetyParam
+    assert param & MazdaSafetyFlags.RADAR_RACE
+    assert bool(param & MazdaSafetyFlags.RACE_FEW_HOLDS) == few
+    P = CarControllerParams
+    assert race_echo_window_t(CP) == (P.RACE_FEW_HOLDS_ECHO_WINDOW_T if few else P.RACE_ECHO_WINDOW_T)
+    CP = car_params(alpha_long=True, teardown=True, car_fw=[pcm_fw(p) for p in parts])
+    assert not CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.RACE_FEW_HOLDS
 
   def test_teardown_replaces_the_race(self):
     CP = car_params(alpha_long=True, teardown=True)
@@ -560,14 +577,19 @@ class TestLongOffer:
       assert not CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.RADAR_RACE
 
   def test_the_older_bodies_stay_under_alpha(self):
-    CP = set_up_car(CAR.MAZDA_CX5, alpha_long=False, car_fw=self.STZ + [pcm_fw(b'PX2H-188K2-E\x00\x00')])
+    CP = set_up_car(CAR.MAZDA_CX5_KE, alpha_long=False, car_fw=self.STZ + [G46L, pcm_fw(b'PX2H-188K2-E\x00\x00')])
     assert offer(CP, False) == LongOffer(alpha_switch=True, radar_method=True, untested=True)
     assert not CP.openpilotLongitudinalControl
 
-  def test_no_longitudinal_on_a_stock_older_eps(self):
-    CP = set_up_car(CAR.MAZDA_3, alpha_long=True, car_fw=eps_fw(b'KJ01-3210X-G-00\x00\x00\x00\x00\x00\x00\x00\x00\x00') + [pcm_fw()])
-    assert offer(CP) == LongOffer()
-    assert not CP.openpilotLongitudinalControl and not CP.alphaLongitudinalAvailable
+  @pytest.mark.parametrize(("candidate", "eps", "pcm"), [
+    (CAR.MAZDA_3, b'KJ01-3210X-G-00', b'PYKB-188K2-B'),
+    (CAR.MAZDA_6, b'G46D-3210X-B-00', b'SHBT-188K2-F'),  # the 2016 diesel
+  ])
+  def test_no_longitudinal_on_a_stock_older_eps(self, candidate, eps, pcm):
+    for params in ({}, {HOLD_PARAM: HOLD_KEPT, RADAR_MODE_PARAM: RADAR_MODE_RACE}):
+      CP = set_up_car(candidate, alpha_long=True, car_fw=eps_fw(eps + b'\x00' * 9) + [pcm_fw(pcm + b'\x00' * 12)], params=params)
+      assert offer(CP, **params) == LongOffer()
+      assert not CP.openpilotLongitudinalControl and not CP.alphaLongitudinalAvailable
 
   def test_the_offer_reads_from_a_car_set_up_any_way(self):
     # the settings pages hold the last start's CarParams, and a setting may have changed since

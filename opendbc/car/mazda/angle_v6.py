@@ -28,7 +28,7 @@ from opendbc.car import DT_CTRL
 from opendbc.car.carlog import carlog
 from opendbc.car.lateral import get_max_angle_delta_vm
 from opendbc.car.mazda import angle
-from opendbc.car.mazda.angle_v6_rows import MON6, RAISE_END_RAW, RAISED_RATE, RAISED_ROW, ROM_TABLES, STOCK_FLOOR, STOCK_ROW
+from opendbc.car.mazda.angle_v6_rows import MON6, RAISE_END_RAW, RAISED_RATE, RAISED_RATE_ALL, RAISED_ROW, ROM_TABLES, STOCK_FLOOR, STOCK_ROW
 
 # ---- the cave's rows, each with its own speeds: generated (angle_v6_rows.py), never typed here ----
 RL6_CAP = MON6[0]                           # d_limit_v6's cap on the raised limiter rate, rl_q10
@@ -40,9 +40,10 @@ SPEED_MAX_RAW = 600
 
 # ---- the images' rows, by the name angle.V6_IMAGES gives each listed CAL_ID; it lists only those a car may run, the two that raise
 # nothing are proof fixtures ----
-# rom: the ROM table variant; d_max: the main calibration's; raise_mask: the assist sets the raised rows apply to;
+# rom: the ROM table variant; d_max: the main calibration's; raise_mask: the assist sets the raised rows apply to (bit s = set s);
 # ceil6 (u) and rl6 (rl_q10) on axis6, the row's own speeds (raw 0.5 km/h): every row names them
-# PLACEHOLDER: the car runs one raised image, which R-S1's name stands for until it is final; its CAL_ID (angle.CAL_IDS_V6) comes from it
+# R-S1 raises set 5 only (a CX-5's), R-S1-ALL every set, 1 to 10, with the same rows: rl6[0] is the image number, the only other difference.
+# Whether the raise applies in this car is the EPS's word (page LIMIT's RAISED), never worked out from the mask here
 # v_end: the raw speed from which the cave takes stock's row, raised or not (angle_v6_rows.RAISE_END_RAW)
 _RL6 = (RL_Q10_STOCK,) * 6
 V6_ROWS = {
@@ -50,6 +51,8 @@ V6_ROWS = {
   "R-S0": {"rom": "R", "d_max": 1724, "raise_mask": 0x120, "ceil_floor": STOCK_FLOOR, "axis6": STOCK_ROW[0], "ceil6": STOCK_ROW[1], "rl6": _RL6},
   "R-S1": {"rom": "R", "d_max": 2208, "raise_mask": 0x020, "ceil_floor": STOCK_FLOOR, "axis6": RAISED_ROW[0], "ceil6": RAISED_ROW[1], "rl6": RAISED_RATE,
            "v_end": RAISE_END_RAW},
+  "R-S1-ALL": {"rom": "R", "d_max": 2208, "raise_mask": 0x7FE, "ceil_floor": STOCK_FLOOR, "axis6": RAISED_ROW[0], "ceil6": RAISED_ROW[1],
+               "rl6": RAISED_RATE_ALL, "v_end": RAISE_END_RAW},
 }
 
 # ---- D02 section 5: the wheel-rate flag ----

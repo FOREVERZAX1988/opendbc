@@ -6,8 +6,8 @@ See the LICENSE.md file in the root directory for more details.
 
 The V5.3 latch rework on the car side (eps_angle v53_2026-12-20 LATCH_IMPL_SPEC.md section 4, tests T-H1, T-H4 to T-H8):
 the STANDBY hold of 2 counted from ARMED (H1), the accept fault clearing itself (H2), the first latch's 3.0 s silent wait (H3),
-AUTH_LOST with its AUTH_HELD bit and item I's enable (H4, owner: item I off), and the decode of change M and of the SPEED page's
-new bit. T-H2 (A0 harness phase sweep) and T-H3 (190 logged pull-aways) need the firmware harness and the drive logs: not here.
+AUTH_LOST with its AUTH_HELD bit, which on V6 (no item I) is a log and never a stand-down, and the decode of change M and of the SPEED
+page's bit. T-H2 (A0 harness phase sweep) and T-H3 (190 logged pull-aways) need the firmware harness and the drive logs: not here.
 """
 import pytest
 
@@ -19,13 +19,7 @@ from opendbc.car.mazda.tests.test_mazda_angle_v53 import V53EpsCar, speed_page, 
 from opendbc.car.mazda.values import CarControllerParams
 
 S, D = angle.MODE_STANDBY, angle.MODE_DRIVE
-PAIR = (angle.BUILD_ID, angle.CAL_ID)
 ALERT_SPEED = CarControllerParams.ANGLE_UNAVAILABLE_ALERT_MIN_SPEED
-
-
-@pytest.fixture
-def item_i_on(monkeypatch):
-  monkeypatch.setattr(angle, "V6_ITEM_I", True)
 
 
 def meas_page(c, sel, hi, lo, flags=0, learn=False):
@@ -353,9 +347,9 @@ def _no_ref_fb(latch=False):
   return fb
 
 
-# ---- H4: AUTH_LOST, AUTH_HELD, item I ----
-def _auth_fb(held=False, item_i=None, monkeypatch=None):
-  """A ready v5.3 feedback, then the EPS's hand-back on AUTH_LOST: ARMED 0, STOCK_INHIBIT, the TRIM page with the flag, the
+# ---- H4: AUTH_LOST, AUTH_HELD ----
+def _auth_fb(held=False):
+  """A ready feedback, then the EPS's hand-back on AUTH_LOST: ARMED 0, STOCK_INHIBIT, the TRIM page with the flag, the
   SPEED page with AUTH_HELD as given."""
   fb = _ready_fb()
   fb._test_no_speed = True
@@ -365,7 +359,7 @@ def _auth_fb(held=False, item_i=None, monkeypatch=None):
 
 
 def _hold_auth(fb, seconds, expected, c=4, held=False):
-  """AUTH_LOST held on the wire for seconds (TRIM every 96 ms, SPEED too), carstate's auth_tick each frame. Returns the
+  """AUTH_LOST held on the wire for seconds (TRIM every 96 ms, SPEED too). Returns the
   time of the first frame with AUTH_LOST as a monitor cause, from the first frame of this, or None."""
   fb.set_stream_expected(expected)
   t0 = fb.now_ns + int(0.01 * 1e9)
@@ -375,7 +369,6 @@ def _hold_auth(fb, seconds, expected, c=4, held=False):
       frames = [(angle.FB_SLOW_ADDR, speed_page(c, held=held)), (angle.FB_SLOW_ADDR, trim_page(c, angle.V53_AUTH_LOST)), *frames]
     _feed(fb, frames)
     fb.set_stream_expected(expected)
-    fb.auth_tick(expected)
     if fb.monitor_cause == Cause.AUTH_LOST:
       return (fb.now_ns - t0) * 1e-9
     c = angle.next_counter(c)
@@ -383,64 +376,20 @@ def _hold_auth(fb, seconds, expected, c=4, held=False):
 
 
 class TestAuthLost:
-  def test_constants_and_the_release_pair(self):
-    # owner (2026-12-20): V5.3 ships with item I off; the host knows it from the IDENT page's pair (CAL_ID covers v53_en)
-    assert angle.AUTH_WAIT_S == 0.5
-    # V5.3's word is V5.3's alone: V6 stands on its own, since its code has no item I
-    assert angle.V53_ITEM_I == {(angle.V53_BUILD, angle.CAL_ID_R9G): False} and angle.V6_ITEM_I is False
-
-  def test_item_i_from_the_pair(self, monkeypatch):
-    fb, v6, v53 = _ready_fb(), PAIR, (angle.V53_BUILD, angle.CAL_ID_R9G)
-    assert fb.firmware == v6 and not fb.item_i
-    fb.firmware = v53
-    assert not fb.item_i
-    monkeypatch.setitem(angle.V53_ITEM_I, v53, True)
-    assert fb.item_i
-    monkeypatch.delitem(angle.V53_ITEM_I, v53)
-    assert fb.item_i   # a V5.3 pair not on the list: item I on (the spec's H4 as written)
-    fb.firmware = v6   # and none of it says anything about V6, nor V6's about a later build
-    assert not fb.item_i
-    fb.firmware = (angle.V6_BUILD + 1, angle.CAL_ID)
-    assert fb.item_i
-    assert AngleFeedback().item_i
-
-  def test_held_is_a_fault_at_once_at_any_speed(self, item_i_on):
-    fb = _auth_fb(held=True)
-    assert fb.auth_held and fb.stand_down_cause == Cause.AUTH_LOST and fb.monitor_cause == Cause.AUTH_LOST
-    assert _hold_auth(fb, 0.01, expected=False, held=True) == 0.
-
-  def test_not_held_not_expected_never(self, item_i_on):
-    fb = _auth_fb()
-    assert fb.stand_down_cause == Cause.AUTH_LOST and fb.monitor_cause is None and fb.cause == Cause.AUTH_LOST
-    assert not fb.eps_ready and not fb.stock_inhibit
-    assert _hold_auth(fb, 60., expected=False) is None
-
-  def test_not_held_expected_waits_0_5_s(self, item_i_on):
-    fb = _auth_fb()
-    t = _hold_auth(fb, 2., expected=True)
-    assert t is not None and 0.49 < t <= 0.5 + 0.001, t
-
-  def test_the_wait_restarts_when_the_stream_is_not_expected(self, item_i_on):
-    fb = _auth_fb()
-    assert _hold_auth(fb, 0.4, expected=True) is None
-    assert _hold_auth(fb, 0.05, expected=False) is None and fb.auth_wait_since_ns is None
-    t = _hold_auth(fb, 2., expected=True)
-    assert t is not None and t >= 0.49
-
-  def test_item_i_off_is_a_log(self, monkeypatch):
-    # the release calibration: AUTH_LOST is never a stand-down, so an ARMED 0 STOCK_INHIBIT frame is the stock gate's (as
-    # V5.2's), nothing waits on it and nothing alerts, held or not; the flag is one warning-level log line
+  def test_it_is_a_log(self, monkeypatch):
+    # AUTH_LOST is never a stand-down, so an ARMED 0 STOCK_INHIBIT frame is the stock gate's, nothing waits on it and nothing
+    # alerts, held or not; the flag is one warning-level log line
     logs = []
     monkeypatch.setattr(angle.carlog, "warning", lambda x: logs.append(x))
     for held in (False, True):
       fb = _auth_fb(held=held)
-      assert not fb.item_i and fb.v53_flags & angle.V53_AUTH_LOST
+      assert fb.v53_flags & angle.V53_AUTH_LOST and fb.speed["auth_held"] is held
       assert fb.stand_down_cause is None and fb.monitor_cause is None and fb.stock_inhibit and fb.cause == Cause.EPS_FAULT
-      assert _hold_auth(fb, 60., expected=True, held=held) is None and fb.auth_wait_since_ns is None
+      assert _hold_auth(fb, 60., expected=True, held=held) is None
     assert [x["flags"] for x in logs if x.get("event") == "mazdaAngleEpsFlags"] == [angle.V53_AUTH_LOST] * 2
 
   def test_other_stand_downs_keep_their_rule(self):
-    # MODE, SET_BAD and SERVICE: a fault at once, whatever item I and AUTH_HELD say
+    # MODE, SET_BAD and SERVICE: a fault at once, whatever AUTH_LOST and AUTH_HELD say
     for flag, cause in ((angle.V53_SERVICE, Cause.SERVICE), (angle.V53_MODE, Cause.MOTOR_MODE)):
       fb = _ready_fb()
       _feed(fb, [(angle.FB_SLOW_ADDR, trim_page(3, flag)), (angle.FB_FAST_ADDR, fast(3, Reason.STOCK_INHIBIT, armed=False))])
@@ -452,10 +401,9 @@ class TestAuthLostStack:
   after_open_frames after the stock gate opens on the pull-away (the EPS's limiter still ramping)."""
 
   @staticmethod
-  def _istop(after_open_frames, item_i, flag=True):
+  def _istop(after_open_frames, flag=True):
     sim = V53EpsCar()
     sim.seed_n = 125
-    sim.item_i = item_i
     sim.opened_at = None
     sim.ever_held = False
 
@@ -470,31 +418,18 @@ class TestAuthLostStack:
     first_drive = next((r["i"] for r in p if r["mode"] == D), None)
     return sim, recs, p, first_drive
 
-  def test_item_i_on_short_wait_is_silent(self, item_i_on):
-    sim, recs, p, drive = self._istop(30, True)
-    assert not sim.ever_held   # raised at the light, the EPS disarmed: AUTH_HELD 0
-    assert not any(r["fault_temp"] or r["fault_perm"] for r in recs)
-    assert drive is not None and drive >= sim.opened_at + 30
-
-  def test_item_i_on_long_wait_alerts_at_0_5_s(self, item_i_on):
-    sim, recs, p, drive = self._istop(150, True)
-    trip = next(r["i"] for r in p if r["fault_temp"])
-    assert p[trip]["fault_cause"] == Cause.AUTH_LOST
-    assert sim.opened_at + 50 <= trip <= sim.opened_at + 50 + 15, (sim.opened_at, trip)
-    assert not any(r["fault_temp"] for r in recs if r["phase"] != "pull")
-
   @pytest.mark.parametrize("after", [30, 150, 10_000])
-  def test_item_i_off_no_alert_and_no_added_delay(self, after):
-    _, recs, _, drive = self._istop(after, False)
-    _, _, _, control = self._istop(after, False, flag=False)
+  def test_no_alert_and_no_added_delay(self, after):
+    sim, recs, _, drive = self._istop(after)
+    assert not sim.ever_held   # raised at the light, the EPS disarmed: AUTH_HELD 0
+    _, _, _, control = self._istop(after, flag=False)
     assert not any(r["fault_temp"] or r["fault_perm"] for r in recs)
     assert drive == control
 
-  def test_item_i_off_loss_while_steering_steers_on(self):
-    # EN_I off: the EPS stays armed through an authority loss (V5.2's behaviour) and still reports it, AUTH_HELD included (the
-    # loss came while steering); the host logs the flag and DRIVE goes on
+  def test_a_loss_while_steering_steers_on(self):
+    # the EPS stays armed through an authority loss and still reports it, AUTH_HELD included (the loss came while steering); the
+    # host logs the flag and DRIVE goes on
     sim = V53EpsCar()
-    sim.item_i = False
     sim.ever_held = False
 
     def setup(s, i):
@@ -507,7 +442,7 @@ class TestAuthLostStack:
 
 
 class FlipEpsCar(V53EpsCar):
-  """The stand-in with item I's two wire bits forced on every page that carries them, its checksum redone: TRIM byte 6 bit 5
+  """The stand-in with AUTH_LOST's two wire bits forced on every page that carries them, its checksum redone: TRIM byte 6 bit 5
   (v53f bit 0, AUTH_LOST) and SPEED byte 4 bit 4 (bit 20, AUTH_HELD). Only the wire changes: the stand-in's own flags stay 0, so
   it disarms and steers exactly as the control run's does."""
   FLIPS = {"trim": (Page.TRIM, 6, 0x20), "speed": (Page.SPEED, 4, 0x10)}
@@ -528,12 +463,11 @@ class FlipEpsCar(V53EpsCar):
         msgs[-1] = (addr, bytes(b), bus)
 
 
-class TestItemIOffIgnoresItsBits:
-  """The release setting (EN_T on, EN_I off; cal_target_r9g): AUTH_LOST (TRIM byte 6 bit 5) and AUTH_HELD (SPEED byte 4 bit 4)
-  differ from rc3 by design. Two drives where the EPS disarms with STOCK_INHIBIT (a stop-and-go: the stock gate at the stop;
-  a stock exit at road speed with no cause on the bus) with either bit or both forced on the wire give every record of the
-  control drive: carState, the LKAS frames, the panda's verdict on each. The bits reach the host (they are logged); with item
-  I on they decide a fault."""
+class TestItsBitsMoveNothing:
+  """AUTH_LOST (TRIM byte 6 bit 5) and AUTH_HELD (SPEED byte 4 bit 4). Two drives where the EPS disarms with STOCK_INHIBIT (a
+  stop-and-go: the stock gate at the stop; a stock exit at road speed with no cause on the bus) with either bit or both forced
+  on the wire give every record of the control drive: carState, the LKAS frames, the panda's verdict on each. The bits reach
+  the host (they are logged)."""
 
   @staticmethod
   def _recs(drive, flips=()):
@@ -546,43 +480,29 @@ class TestItemIOffIgnoresItsBits:
     return run([("engage", 400, True, lambda i: 2., None), ("exit", 1000, True, lambda i: 2., exit_)], sim=sim, controlsd=True)
 
   @pytest.mark.parametrize("drive", ["stop", "exit"])
-  def test_item_i_off_every_record_unchanged(self, drive):
-    assert angle.V6_ITEM_I is False
+  def test_every_record_unchanged(self, drive):
     control = self._recs(drive)
     assert any(r["mode"] == D for r in control) and any(not r["eps_armed"] for r in control)
     for flips in (("trim",), ("speed",), ("trim", "speed")):
       assert self._recs(drive, flips) == control, flips
 
-  def test_item_i_off_the_bits_still_reach_the_log(self, monkeypatch):
+  def test_the_bits_still_reach_the_log(self, monkeypatch):
     logs = []
     monkeypatch.setattr(angle.carlog, "info", lambda x: logs.append(x))
     monkeypatch.setattr(angle.carlog, "warning", lambda x: logs.append(x))
     self._recs("exit", ("trim",))
     assert any(isinstance(x, dict) and x.get("event") == "mazdaAngleEpsFlags" and x["flags"] & angle.V53_AUTH_LOST for x in logs)
 
-  @pytest.mark.parametrize("drive", ["stop", "exit"])
-  def test_item_i_on_the_bits_are_read(self, drive, item_i_on):
-    control = self._recs(drive)
-    # AUTH_HELD alone is read only beside AUTH_LOST: nothing changes
-    assert self._recs(drive, ("speed",)) == control
-    trim, both = self._recs(drive, ("trim",)), self._recs(drive, ("trim", "speed"))
-    if drive == "exit":
-      # AUTH_LOST makes the road-speed hand-back a stand-down: the fault after AUTH_WAIT_S, not the stock gate's 3.5 s
-      assert trim != control and any(r["fault_temp"] and r["fault_cause"] == Cause.AUTH_LOST for r in trim)
-    else:
-      # at the stop the stream is not expected: AUTH_LOST alone waits silently (the i-stop), AUTH_HELD beside it is a fault
-      assert both != trim and any(r["fault_temp"] and r["fault_cause"] == Cause.AUTH_LOST for r in both)
-
 
 # ---- change M and the SPEED page's bit: decode ----
 class TestDecodeM:
   @pytest.mark.parametrize("set_id", range(11))
   def test_set_codes_are_todays(self, set_id):
-    d = angle.decode_slow(slow(3, Page.TRIM, payload=[0xF8, 0x00, trim_b6(0, set_id, True)]), 0x15)
+    d = angle.decode_slow(slow(3, Page.TRIM, payload=[0xF8, 0x00, trim_b6(0, set_id, True)]), angle.V6_BUILD)
     assert d["trim_deg"] == -0.5 and d["assist_set"] == set_id and d["trim_learn"] and "meas" not in d
 
   def test_measurement_pages(self):
-    dec = lambda sel, hi, lo, f=0: angle.decode_slow(meas_page(3, sel, hi, lo, f), 0x15)   # noqa: E731
+    dec = lambda sel, hi, lo, f=0: angle.decode_slow(meas_page(3, sel, hi, lo, f), angle.V6_BUILD)   # noqa: E731
     assert dec(11, -5, 0x81).items() >= {"meas": 11, "lag16": -5, "abs_ok_b": 0x81}.items()
     assert dec(11, -128, 1)["lag16"] is None and dec(14, -128, 1)["lag16"] is None
     assert dec(11, 127, 0)["lag16"] == 127 and dec(11, -127, 0)["lag16"] == -127
@@ -599,8 +519,8 @@ class TestDecodeM:
       d = dec(sel, 0, 0, angle.V53_MODE)
       assert d["motor_mode"] and not d["auth_lost"] and "trim_learn" in d
 
-  def test_older_builds_read_a_trim(self):
-    for build in (None, 0x13, 0x14):
+  def test_before_v6_names_itself_it_is_a_trim(self):
+    for build in (None, 0x15):
       d = angle.decode_slow(meas_page(3, 12, 0x10, 0x00), build)
       assert d["trim_deg"] == 1.0 and "meas" not in d and "coarse_offset" not in d
 
@@ -658,19 +578,19 @@ class TestDecodeM:
     assert fb.pass_timer == 1500 and fb.pass_timer * angle.PASS_TIMER_US == 1200.
     assert not [x for x in logs if x.get("event") == "mazdaAngleEpsSetInvalid"]
 
-  def test_flags_from_a_measurement_page(self, item_i_on):
+  def test_flags_from_a_measurement_page(self):
     fb = _ready_fb()
-    _feed(fb, [(angle.FB_SLOW_ADDR, speed_page(3, held=True)), (angle.FB_SLOW_ADDR, meas_page(3, 11, 0, 0, angle.V53_AUTH_LOST)),
+    _feed(fb, [(angle.FB_SLOW_ADDR, meas_page(3, 11, 0, 0, angle.V53_SERVICE)),
                (angle.FB_FAST_ADDR, fast(3, Reason.STOCK_INHIBIT, armed=False))])
-    assert fb.monitor_cause == Cause.AUTH_LOST
+    assert fb.monitor_cause == Cause.SERVICE
 
   def test_speed_bit_20_moves_nothing_else(self):
     for w in (0, 0x3FF, 0x3FF << 10, 0xC00000 | 0x12345, 0xFFFFFF & ~(1 << 20)):
-      a = angle.decode_slow(slow(3, Page.SPEED, payload=list(w.to_bytes(3, "big"))), 0x15)
-      b = angle.decode_slow(slow(3, Page.SPEED, payload=list((w | 1 << 20).to_bytes(3, "big"))), 0x15)
+      a = angle.decode_slow(slow(3, Page.SPEED, payload=list(w.to_bytes(3, "big"))), angle.V6_BUILD)
+      b = angle.decode_slow(slow(3, Page.SPEED, payload=list((w | 1 << 20).to_bytes(3, "big"))), angle.V6_BUILD)
       assert not a["auth_held"] and b["auth_held"] and {k: v for k, v in a.items() if k != "auth_held"} == \
         {k: v for k, v in b.items() if k != "auth_held"}
-      for build in (None, 0x13, 0x14):
+      for build in (None, 0x15):
         assert "auth_held" not in angle.decode_slow(slow(3, Page.SPEED, payload=list((w | 1 << 20).to_bytes(3, "big"))), build)
 
   def test_dbc_documents_the_new_signals(self):
@@ -681,7 +601,7 @@ class TestDecodeM:
       t += 10_000_000
       dat = meas_page(3, sel, hi, lo, flags) if sel > 10 else slow(3, Page.TRIM, payload=[hi, lo, trim_b6(flags, sel)])
       p.update([(t, [(angle.FB_SLOW_ADDR, dat, 0)])])
-      v, d = p.vl["EPS_ANGLE_STATUS"], angle.decode_slow(dat, 0x15)
+      v, d = p.vl["EPS_ANGLE_STATUS"], angle.decode_slow(dat, angle.V6_BUILD)
       assert (v["SET"], v["AUTH_LOST"], v["MOTOR_MODE"], v["SERVICE"]) == (sel, d["auth_lost"], d["motor_mode"], d["service"])
       assert (v["MEAS_HI"], v["MEAS_LO"]) == (dat[4] - 256 if dat[4] & 0x80 else dat[4], dat[5])
     t += 10_000_000
@@ -714,11 +634,6 @@ def _ref_seen_survives_a_new_run(fb_cls):
   return not fb.first_latch_wait
 
 
-def _auth_quiet_when_not_expected():
-  fb = _auth_fb()
-  return _hold_auth(fb, 5., expected=False) is None
-
-
 class TestPlanted:
   def test_hold_10(self, monkeypatch):
     assert _hold_drive_frame() == 2
@@ -733,14 +648,8 @@ class TestPlanted:
   def test_ref_seen_cleared_on_counter_0(self):
     class Planted(AngleFeedback):
       def add_frame(self, addr, dat, t_ns=None):
-        if addr in angle.FB_FAST_ADDRS.values() and len(dat) == 8 and dat[6] & 0xF == 0:
+        if addr == angle.FB_FAST_ADDR and len(dat) == 8 and dat[6] & 0xF == 0:
           self.ref_seen = False
         super().add_frame(addr, dat, t_ns)
     assert _ref_seen_survives_a_new_run(AngleFeedback)
     assert not _ref_seen_survives_a_new_run(Planted)
-
-  def test_auth_wait_counted_while_not_expected(self, monkeypatch, item_i_on):
-    assert _auth_quiet_when_not_expected()
-    real = AngleFeedback.auth_tick
-    monkeypatch.setattr(AngleFeedback, "auth_tick", lambda self, expected: real(self, True))
-    assert not _auth_quiet_when_not_expected()
