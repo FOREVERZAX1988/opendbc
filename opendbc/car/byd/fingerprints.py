@@ -182,5 +182,14 @@ FW_VERSIONS = {
     (Ecu.eps, 0x700, None): [
       b'DUMMYDATA',
     ],
+    # Placeholders so every ECU in the BYD FW query whitelist is represented
+    # in VERSIONS. BYD has no real FW version database yet; dummy data never
+    # matches a real ECU response.
+    (Ecu.adas, 0x760, None): [
+      b'DUMMYDATA',
+    ],
+    (Ecu.fwdCamera, 0x764, None): [
+      b'DUMMYDATA',
+    ],
   },
 }

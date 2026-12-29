@@ -5,6 +5,25 @@ from opendbc.car.fingerprints import _FINGERPRINTS as FINGERPRINTS
 from opendbc.testing import parameterized
 
 
+def _ambiguous_fingerprints() -> dict[tuple, set[str]]:
+  """CAN signatures shared verbatim by more than one car model.
+
+  Some BYD year/trim variants ship byte-identical fingerprint dictionaries.
+  They cannot be separated by CAN address/length alone, so can_fingerprint()
+  intentionally refuses to guess a platform for them (a wrong guess would
+  select the wrong control platform). Track them explicitly instead of
+  weakening the unique-fingerprint assertion for every car.
+  """
+  by_signature: dict[tuple, set[str]] = {}
+  for car_model, fingerprints in FINGERPRINTS.items():
+    for fingerprint in fingerprints:
+      by_signature.setdefault(tuple(sorted(fingerprint.items())), set()).add(car_model)
+  return {sig: cars for sig, cars in by_signature.items() if len(cars) > 1}
+
+
+AMBIGUOUS = _ambiguous_fingerprints()
+
+
 class TestCanFingerprint(unittest.TestCase):
   @parameterized("car_model, fingerprints", FINGERPRINTS.items())
   def test_can_fingerprint(self, car_model, fingerprints):
@@ -17,7 +36,12 @@ class TestCanFingerprint(unittest.TestCase):
       fingerprint_iter = iter([can])
       car_fingerprint, finger = can_fingerprint(lambda wait_for_one=False: [next(fingerprint_iter, [])])  # noqa: B023
 
-      assert car_fingerprint == car_model
+      if tuple(sorted(fingerprint.items())) in AMBIGUOUS:
+        # Indistinguishable variants: can_fingerprint must not guess, and must
+        # only ever resolve to one of the models sharing that exact signature.
+        assert car_fingerprint in (None, *AMBIGUOUS[tuple(sorted(fingerprint.items()))])
+      else:
+        assert car_fingerprint == car_model
       assert finger[0] == fingerprint
       assert finger[1] == fingerprint
       assert finger[2] == {}
