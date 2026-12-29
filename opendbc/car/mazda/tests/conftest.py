@@ -124,8 +124,9 @@ def set_up_car(candidate=CAR.MAZDA_CX5_2022, alpha_long=False, car_fw=None, para
   fingerprint."""
   cached = structs.CarParams(carVin="JM3KF0000N0000000", carFw=list(car_fw or []))
   with structs.car.CarParams.from_bytes(cached.to_bytes()) as cached_params:
-    return get_car(lambda wait_for_one=False: [[]], lambda msgs: None, lambda obd: None, alpha_long, False, cached_params,
-                   str(candidate), [dict(params or {})]).CP
+    return get_car(lambda wait_for_one=False: [[]], lambda msgs: None, lambda obd: None, alpha_long, False,
+                   num_pandas=1, cached_params=cached_params, fixed_fingerprint=str(candidate),
+                   init_params_list_sp=[dict(params or {})]).CP
 
 
 def car_params_sp(CP, candidate=CAR.MAZDA_CX5_2022, alpha_long=False, car_fw=None) -> structs.CarParamsSP:
