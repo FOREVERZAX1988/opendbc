@@ -4,8 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The angle EPS v5.3 (build 0x15, spec revision 3.3) on the car side: its flags on pages TRIM and MOTOR (decode_slow), the
-stand-downs they name (AngleFeedback.stand_down_cause) and how v5.1 / v5.2 still parse.
+The stand-down flags on pages TRIM and MOTOR (decode_slow) and the stand-downs they name (AngleFeedback.stand_down_cause), which V6 has
+from v5.3 (spec revision 3.3). AUTH_LOST and AUTH_HELD came with v5.3's item I, which V6 does not have: they are for the log only.
 """
 import random
 
@@ -22,7 +22,7 @@ def _s12(x):
 
 
 def decode_slow_v52(dat):
-  """angle.decode_slow as v5.2 shipped it (opendbc 01d9154307), frozen: v5.1 and v5.2 frames must decode to exactly this."""
+  """angle.decode_slow as v5.2 shipped it (opendbc 01d9154307), frozen: a page of an unknown or older build decodes to exactly this."""
   page = dat[1] >> 5
   d = {"layout": dat[0] >> 4, "counter": dat[0] & 0xF, "page": page,
        "tgt_clamp": bool(dat[1] & 0x10), "at_limit": (dat[0] >> 4) == 5 and bool(dat[1] & 0x8), "stock_clip": bool(dat[1] & 0x4),
@@ -77,36 +77,32 @@ def speed_page(c, held=False, kph=0.):
   return slow(c, Page.SPEED, payload=speed_payload(kph, held=held))
 
 
-@pytest.fixture
-def item_i_on(monkeypatch):
-  """Item I on for the build these tests run (V5.3's release has it off, V6 has none)."""
-  monkeypatch.setattr(angle, "V6_ITEM_I", True)
-
-
 def inhibit(fb, c, page):
-  """One tick of a v5.3 stand-down: the 0x219 disarmed with STOCK_INHIBIT, and a flag page."""
+  """One tick of a stand-down: the 0x219 disarmed with STOCK_INHIBIT, and a flag page."""
   _feed(fb, [(angle.FB_SLOW_ADDR, page), (angle.FB_FAST_ADDR, fast(c, Reason.STOCK_INHIBIT, armed=False))])
 
 
 class TestDecode:
-  def test_older_builds_parse_as_v52(self):
-    # 0x13 / 0x14, and any page before an IDENT page names the build: v5.2's decode, key for key
+  def test_no_flag_before_v6_names_itself(self):
+    # any page before an IDENT page names the build, or from an older one: v5.2's decode, key for key
     for dat in _frames():
       want = decode_slow_v52(dat)
-      for build in (None, 0x13, 0x14):
+      for build in (None, 0x15):
         assert angle.decode_slow(dat, build) == want, (dat.hex(), build)
       assert angle.decode_slow(dat) == want
 
-  def test_v53_adds_only_its_flags(self):
-    # revision 3.3: SPEED gains auth_held (bit 20), and a TRIM page with SET 11-15 is change M's measurement page, which has
-    # no trim_deg or assist_set. The assertion is v5.3's as before on every other frame, with SPEED's extra key added
+  def test_v6_adds_only_its_flags(self):
+    # SPEED gains auth_held (bit 20) and law_suspect (bit 21), and a TRIM page with SET 11-15 is a measurement page, which has
+    # no trim_deg or assist_set. Page LIMIT's fields: test_mazda_angle_v6.py
     extra = {Page.MOTOR: {"set_bad", "fine_bad", "limp"}, Page.TRIM: {"assist_set", "auth_lost", "motor_mode", "service"},
-             Page.SPEED: {"auth_held"}}
+             Page.SPEED: {"auth_held", "law_suspect"}}
     # 15: was set() (reserved, flags only); rc4 build g made it MEAS_PASS, the pass timer
     meas = {11: {"lag16", "abs_ok_b"}, 12: {"coarse_offset"}, 13: {"coarse_conf"}, 14: {"lag16", "fine_bad_raw"},
             15: {"pass_timer"}}
     for dat in _frames():
-      d, v52 = angle.decode_slow(dat, 0x15), decode_slow_v52(dat)
+      if dat[1] >> 5 == Page.LIMIT:
+        continue
+      d, v52 = angle.decode_slow(dat, angle.V6_BUILD), decode_slow_v52(dat)
       sel = (dat[6] >> 1) & 0xF
       if dat[1] >> 5 == Page.TRIM and sel > angle.TRIM_SET_MAX:
         del v52["trim_deg"]
@@ -120,8 +116,8 @@ class TestDecode:
     # every v53f the EPS can hold and every set it can decode, back from the wire exactly
     for v53f in range(64):
       for set_id in range(11):
-        t = angle.decode_slow(trim_page(3, v53f, set_id), 0x15)
-        m = angle.decode_slow(motor_page(3, v53f), 0x15)
+        t = angle.decode_slow(trim_page(3, v53f, set_id), angle.V6_BUILD)
+        m = angle.decode_slow(motor_page(3, v53f), angle.V6_BUILD)
         got = ((angle.V53_AUTH_LOST if t["auth_lost"] else 0) | (angle.V53_MODE if t["motor_mode"] else 0) |
                (angle.V53_SERVICE if t["service"] else 0) | (angle.V53_SET_BAD if m["set_bad"] else 0) |
                (angle.V53_FINE_BAD if m["fine_bad"] else 0) | (angle.V53_LIMP if m["limp"] else 0))
@@ -129,29 +125,22 @@ class TestDecode:
         # v5.2's fields on the same byte keep their meaning
         assert m["hands"] == 3 and not m["assist"] and not m["shaper_clamp"] and not m["drv_oppose"]
 
-  def test_flags_on_an_older_build_are_ignored(self):
-    # bits a v5.1 / v5.2 EPS never sets (reserved 0): if they came, nothing would read them
-    for build in (0x13, 0x14):
-      fb = _ready_fb(build=build)
-      a = angle.FB_FAST_ADDRS[build]
-      pages = [motor_page(3, 63)] + ([trim_page(4, 63, 15)] if build == 0x14 else [])
-      for i, p in enumerate(pages):
-        _feed(fb, [(angle.FB_SLOW_ADDR, p), (a, fast(3 + i, addr=a))])
-      assert fb.v53_flags == 0 and fb.stand_down_cause is None and fb.assist_set is None
-      assert fb.ready and not fb.permanent_fault and fb.cause == Cause.NONE
+  def test_flags_before_the_ident_page_are_not_read(self):
+    # a run joined late: whose bits they are is not known yet
+    fb = AngleFeedback()
+    for i, p in enumerate((motor_page(3, 63), trim_page(4, 63, 15))):
+      _feed(fb, [(angle.FB_SLOW_ADDR, p), (angle.FB_FAST_ADDR, fast(3 + i))])
+    assert fb.v53_flags == 0 and fb.stand_down_cause is None and fb.assist_set is None
+    assert not fb.permanent_fault and not fb.ready
 
 
 class TestStandDown:
-  @pytest.mark.parametrize("flag,cause", [(angle.V53_AUTH_LOST, Cause.AUTH_LOST), (angle.V53_SERVICE, Cause.SERVICE),
-                                          (angle.V53_AUTH_LOST | angle.V53_LIMP, Cause.AUTH_LOST)])
-  def test_temporary(self, flag, cause, item_i_on):
+  @pytest.mark.parametrize("flag", [angle.V53_SERVICE, angle.V53_SERVICE | angle.V53_AUTH_LOST, angle.V53_SERVICE | angle.V53_LIMP])
+  def test_temporary(self, flag):
     # the EPS hands back (ARMED 0, STOCK_INHIBIT) and names why: not the stock gate's wait but a fault at once, until it
-    # clears and the EPS arms on a STANDBY again. Revision 3.3 H4: AUTH_LOST is that only with item I on and the loss seen
-    # while the EPS was armed (SPEED page AUTH_HELD, which this loss from a ready EPS carries); without them, test_auth_*
-    fb = _ready_fb()
-    inhibit(fb, 3, trim_page(3, flag & 7) if flag & 7 else motor_page(3, flag))
-    if flag & angle.V53_AUTH_LOST:
-      _feed(fb, [(angle.FB_SLOW_ADDR, speed_page(4, held=True))], dt=0.)
+    # clears and the EPS arms on a STANDBY again
+    fb, cause = _ready_fb(), Cause.SERVICE
+    inhibit(fb, 3, trim_page(3, flag & 7))
     inhibit(fb, 4, motor_page(4, flag))
     assert not fb.ready and not fb.eps_ready and not fb.permanent_fault
     assert fb.stand_down_cause == fb.monitor_cause == fb.cause == cause and fb.monitor_blocked
@@ -161,34 +150,28 @@ class TestStandDown:
     _feed(fb, [(angle.FB_SLOW_ADDR, speed_page(6)), (angle.FB_SLOW_ADDR, motor_page(6)), (angle.FB_FAST_ADDR, fast(6))])
     assert fb.ready and fb.cause == Cause.NONE and fb.monitor_cause is None and not fb.permanent_fault
 
-  def test_plain_stock_inhibit_is_still_the_stock_gate(self, item_i_on):
-    # STOCK_INHIBIT with no flag (a stop, a driver override, the camera's fields; v5.3's flag page not yet arrived): the stock
-    # gate as on v5.2, no fault of its own
+  def test_plain_stock_inhibit_is_still_the_stock_gate(self):
+    # STOCK_INHIBIT with no flag (a stop, a driver override, the camera's fields; the flag page not yet arrived): the stock
+    # gate, no fault of its own
     fb = _ready_fb()
     _feed(fb, [(angle.FB_SLOW_ADDR, trim_page(3)), (angle.FB_FAST_ADDR, fast(3, Reason.STOCK_INHIBIT, armed=False))])
     assert fb.stock_inhibit and fb.monitor_cause is None and fb.stand_down_cause is None and not fb.ready
-    # the page with the flag comes up to 96 ms later: from then it is the stand-down (revision 3.3 H4: a fault at once with
-    # item I on and the loss seen armed, AUTH_HELD)
-    _feed(fb, [(angle.FB_SLOW_ADDR, speed_page(4, held=True))], dt=0.)
-    _feed(fb, [(angle.FB_SLOW_ADDR, trim_page(4, angle.V53_AUTH_LOST)), (angle.FB_FAST_ADDR, fast(4, Reason.STOCK_INHIBIT, armed=False))])
-    assert not fb.stock_inhibit and fb.monitor_cause == Cause.AUTH_LOST
+    # the page with the flag comes up to 96 ms later: from then it is the stand-down
+    _feed(fb, [(angle.FB_SLOW_ADDR, trim_page(4, angle.V53_SERVICE)), (angle.FB_FAST_ADDR, fast(4, Reason.STOCK_INHIBIT, armed=False))])
+    assert not fb.stock_inhibit and fb.monitor_cause == Cause.SERVICE
 
   def test_a_flag_refuses_drive_even_on_an_armed_frame(self):
-    # never happens with cal_target_r9g (each flag disarms the EPS): if it did, no DRIVE on this side either
+    # never happens (each flag disarms the EPS): if it did, no DRIVE on this side either
     fb = _ready_fb()
     _feed(fb, [(angle.FB_SLOW_ADDR, trim_page(3, angle.V53_SERVICE)), (angle.FB_FAST_ADDR, fast(3))])
     assert not fb.ready and fb.cause == Cause.SERVICE
-    # revision 3.3 H4 / Q10 (rewritten; the SERVICE assertion above is the old one): MODE and SET_BAD keep that rule too
     for flag, page, cause in ((angle.V53_MODE, trim_page, Cause.MOTOR_MODE), (angle.V53_SET_BAD, motor_page, Cause.SET_INVALID)):
       fb = _ready_fb()
       _feed(fb, [(angle.FB_SLOW_ADDR, page(3, flag)), (angle.FB_FAST_ADDR, fast(3))])
       assert not fb.ready and fb.cause == cause, flag
 
-  @pytest.mark.parametrize("on", [False, True])
-  def test_auth_lost_on_an_armed_frame_is_a_log(self, on, monkeypatch):
-    # revision 3.3 H4 / Q10: AUTH_LOST counts only on a 0x6B2 with ARMED 0, item I on or off: a TRIM page up to 96 ms old never
-    # holds DRIVE off an EPS that has re-armed. DRIVE proceeds; the flag is one log line
-    monkeypatch.setattr(angle, "V6_ITEM_I", on)
+  def test_auth_lost_on_an_armed_frame_is_a_log(self, monkeypatch):
+    # DRIVE proceeds; the flag is one log line
     logs = []
     monkeypatch.setattr(angle.carlog, "warning", lambda x: logs.append(x))
     r = Run()
@@ -205,11 +188,10 @@ class TestStandDown:
     _feed(fb, [(angle.FB_SLOW_ADDR, motor_page(3, angle.V53_FINE_BAD | angle.V53_LIMP)), (angle.FB_FAST_ADDR, fast(3))])
     assert fb.v53_flags == angle.V53_FINE_BAD | angle.V53_LIMP and fb.stand_down_cause is None and fb.ready
 
-  def test_flags_age_out_with_the_telemetry(self, item_i_on):
+  def test_flags_age_out_with_the_telemetry(self):
     fb = _ready_fb()
-    _feed(fb, [(angle.FB_SLOW_ADDR, speed_page(3, held=True))], dt=0.)   # revision 3.3 H4: the loss seen armed
-    inhibit(fb, 3, trim_page(3, angle.V53_AUTH_LOST))
-    assert fb.monitor_cause == Cause.AUTH_LOST
+    inhibit(fb, 3, trim_page(3, angle.V53_SERVICE))
+    assert fb.monitor_cause == Cause.SERVICE
     _feed(fb, [], dt=angle.V53_FLAG_AGE_S + 0.01)
     assert fb.v53_flags == 0 and fb.stand_down_cause is None and fb.monitor_cause is None and fb.cause == Cause.NO_TELEMETRY
 
@@ -265,7 +247,7 @@ class TestStandDown:
     assert [x["set"] for lv, x in logs if x.get("event") == "mazdaAngleEpsSetInvalid" and lv == "error"] == [5]
 
   def test_trim_page_still_read(self):
-    # v5.3 keeps v5.2's TRIM (applied at every speed there) beside its flags
+    # the TRIM value beside the flags
     fb = _ready_fb()
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(3, Page.TRIM, payload=trim_payload(-2048, learn=True)[:2] + [trim_b6(0, 8, True)])),
                (angle.FB_FAST_ADDR, fast(3))])
@@ -273,20 +255,17 @@ class TestStandDown:
 
 
 class TestSender:
-  def test_drive_ends_on_a_stand_down(self, item_i_on):
+  def test_drive_ends_on_a_stand_down(self):
     r = Run()
     for _ in range(angle.STANDBY_HOLD_FRAMES + 1):
       r.step()
     assert r.s.drive
     for _ in range(3):
       assert r.step(reason=Reason.STEERING, desired=1.)[0] == angle.MODE_DRIVE
-    # the EPS hands back: its closing 0x219 (ARMED 0, STOCK_INHIBIT) and the TRIM page that says why (revision 3.3: with
-    # item I on, and the SPEED page's AUTH_HELD, as a loss while steering)
-    r.fb._test_held = True   # every SPEED page from here carries AUTH_HELD, as the EPS's do while the flag is held
-    _feed(r.fb, [(angle.FB_SLOW_ADDR, speed_page(r.ctr, held=True, kph=72.)), (angle.FB_SLOW_ADDR, trim_page(r.ctr, angle.V53_AUTH_LOST))],
-          speed=72.)
+    # the EPS hands back: its closing 0x219 (ARMED 0, STOCK_INHIBIT) and the TRIM page that says why
+    _feed(r.fb, [(angle.FB_SLOW_ADDR, trim_page(r.ctr, angle.V53_SERVICE))], speed=72.)
     assert r.step(reason=Reason.STOCK_INHIBIT, armed=False, desired=1.)[0] == angle.MODE_STANDBY
-    assert r.s.cause == Cause.AUTH_LOST and r.fb.monitor_cause == Cause.AUTH_LOST
+    assert r.s.cause == Cause.SERVICE and r.fb.monitor_cause == Cause.SERVICE
     # STANDBY at the wheel while it lasts, whatever the plan
     for _ in range(20):
       mode, target = r.step(reason=Reason.STOCK_INHIBIT, armed=False, desired=5., wheel=0.3)
@@ -298,16 +277,9 @@ def test_allowed_sets():
   assert angle.V53_SET_MASK == 0x7FE and angle.V53_ALLOWED_SETS == tuple(range(1, 11))
 
 
-def test_v53_cal_id_is_frozen():
-  # FREEZE(V5.3): fails until cal_target_r9g's frozen CAL_ID (INTERFACE_CHANGES.md FROZEN) is filled in to angle.py
-  # CAL_ID_R9G and, through test_pair_matches_the_panda, mazda_angle.h MAZDA_ANGLE_CAL_ID. Until then a V5.3 EPS is refused
-  assert angle.CAL_ID_R9G != angle.CAL_ID_UNFROZEN, "V5.3 calibration not frozen: fill in angle.CAL_ID_R9G"
-  assert angle.CAL_ID_R9G != 0x00C9, "0x00C9 is cal_target_r9d's (set_mask 0x130), superseded"
-  assert (angle.V53_BUILD, angle.V53_SET_MASK) == (0x15, 0x7FE)
-
-
 def test_causes_have_schema_names():
-  # opendbc's causes reach carStateSP by name (card_ext angle_eps_cause_name): v5.3's four in camelCase
+  # opendbc's causes reach carStateSP by name (card_ext angle_eps_cause_name): these four in camelCase. AUTH_LOST is
+  # raised by nothing, its number stays for old logs
   assert {c.name for c in (Cause.AUTH_LOST, Cause.MOTOR_MODE, Cause.SERVICE, Cause.SET_INVALID)} == \
     {"AUTH_LOST", "MOTOR_MODE", "SERVICE", "SET_INVALID"}
   assert len({int(c) for c in Cause}) == len(Cause)
@@ -320,12 +292,12 @@ def test_feedback_fresh_object_has_no_flags():
 
 
 class V53EpsCar(AngleEpsCar):
-  """The stack's EPS stand-in as v5.3: v53f (the spec's bits) on pages TRIM and MOTOR, and any of AUTH_LOST, MODE, SERVICE
-  or SET_BAD disarms it with STOCK_INHIBIT on every frame it takes, as the cave's inhibit beside stock_inhibit does.
-  report False: the flags stay off the wire (v53_en without T), the hand-back alone as v5.2's receivers saw it. SET_BAD
-  also follows the car's raw assist set word (set_id) as the cave's G item does: a set outside 1..10 or cal_target_r9g's
-  set_mask (every set) is invalid, and TRIM then reports set 0. Revision 3.3 I: item_i (the calibration's EN_I, the listed
-  pair's by default) decides whether AUTH_LOST disarms; held (SPEED page bit 20 AUTH_HELD) is set when AUTH_LOST rises while
+  """The stack's EPS stand-in with the stand-down flags: v53f (the spec's bits) on pages TRIM and MOTOR, and any of MODE, SERVICE
+  or SET_BAD disarms it with STOCK_INHIBIT on every frame it takes, as the cave's inhibit beside stock_inhibit does; AUTH_LOST
+  does not (V6 has no item I).
+  report False: the flags stay off the wire, the hand-back alone. SET_BAD
+  also follows the car's raw assist set word (set_id) as the cave's G item does: a set outside 1..10 is invalid, and TRIM then
+  reports set 0. held (SPEED page bit 20 AUTH_HELD) is set when AUTH_LOST rises while
   the stand-in is armed or steering, and clears with it."""
 
   def __init__(self):
@@ -333,7 +305,6 @@ class V53EpsCar(AngleEpsCar):
     self.v53f = 0
     self.set_id = 5
     self.report = True
-    self.item_i = angle.V6_ITEM_I
     self.held = False
     self.auth_was = False
 
@@ -370,19 +341,16 @@ class V53EpsCar(AngleEpsCar):
       self.held = False
     self.auth_was = auth
     super().react(sends, allowed)
-    mask = angle.V53_STAND_DOWN if self.item_i else angle.V53_STAND_DOWN & ~angle.V53_AUTH_LOST
-    if self.flags & mask and not self.stock and self.gate_open and not self.silent:
+    if self.flags & angle.V53_STAND_DOWN and not self.stock and self.gate_open and not self.silent:
       self.armed, self.drive, self.reason = False, False, Reason.STOCK_INHIBIT
 
 
 class TestStack:
   V = 20.
 
-  def _run(self, flag, start, end, report=True, n=700, item_i=True):
-    # item I on unless asked (the release calibration has it off: test_auth_lost_with_item_i_off_steers_on)
+  def _run(self, flag, start, end, report=True, n=700):
     sim = V53EpsCar()
     sim.report = report
-    sim.item_i = item_i
 
     def setup(s, i):
       s.v53f = flag if start <= i < end else 0
@@ -390,16 +358,15 @@ class TestStack:
                controlsd=True)
     return phase(recs, "event")
 
-  @pytest.mark.parametrize("flag,cause", [(angle.V53_AUTH_LOST, Cause.AUTH_LOST), (angle.V53_SERVICE, Cause.SERVICE)])
-  def test_temporary_stand_down(self, flag, cause, item_i_on):
-    recs = self._run(flag, 10, 310)
+  def test_temporary_stand_down(self):
+    recs = self._run(angle.V53_SERVICE, 10, 310)
     assert all(r["mode"] == angle.MODE_DRIVE for r in recs[:10]) and all(r["ok"] for r in recs)
     drop = next(r["i"] for r in recs if r["mode"] == angle.MODE_STANDBY)
     trip = next(r["i"] for r in recs if r["fault_temp"])
     # DRIVE ends on the closing 0x219; steerFaultTemporary once the TRIM page names why (every 96 ms), not after the stock
     # gate's 3.5 s and only at road speed
     assert drop <= 12 and trip <= 10 + 13, (drop, trip)
-    assert recs[trip]["fault_cause"] == cause and not any(r["fault_perm"] for r in recs)
+    assert recs[trip]["fault_cause"] == Cause.SERVICE and not any(r["fault_perm"] for r in recs)
     assert all(r["fault_temp"] and r["mode"] == angle.MODE_STANDBY for r in recs[trip:310])
     # cleared: the fault goes and DRIVE comes back after STANDBY
     clear = next(r["i"] for r in recs[310:] if not r["fault_temp"])
@@ -407,10 +374,10 @@ class TestStack:
     assert clear <= 310 + 30 and back - clear <= 30, (clear, back)
     assert recs[-1]["mode"] == angle.MODE_DRIVE and not recs[-1]["fault_temp"]
 
-  def test_without_the_flags_it_is_the_stock_gates_wait(self, item_i_on):
-    # the same hand-back with the flags off the wire (as v5.2's receivers would have seen it): DRIVE ends as fast, but nothing
+  def test_without_the_flags_it_is_the_stock_gates_wait(self):
+    # the same hand-back with the flags off the wire: DRIVE ends as fast, but nothing
     # is shown for the stock gate's ANGLE_STOCK_GATE_T (3.5 s) and the 1 s after it
-    recs = self._run(angle.V53_AUTH_LOST, 10, 600, report=False)
+    recs = self._run(angle.V53_SERVICE, 10, 600, report=False)
     assert next(r["i"] for r in recs if r["mode"] == angle.MODE_STANDBY) <= 12
     trip = next(r["i"] for r in recs if r["fault_temp"])
     assert trip >= 10 + 450, trip

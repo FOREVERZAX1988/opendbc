@@ -29,12 +29,44 @@ def decode_accel_cmd_raw(dat):
 def test_alert_command_relays_state_but_not_the_tja_churn(packer):
   # Preserve camera error and lane state, but clear TJA state that does not own the command.
   cam_msg = {"LINE_VISIBLE": 1, "LINE_NOT_VISIBLE": 0, "LANE_LINES": 2, "BIT1": 1,
-             "BIT2": 0, "BIT3": 0, "NO_ERR_BIT": 0, "ERR_BIT": 1,
+             "BIT2": 0, "BIT3": 0, "NO_ERR_BIT": 0, "FAULT_CLASS": 1,
              "TJA": 4, "TJA_TRANSITION": 3, "S1": 1, "S1_HBEAM": 0}
   dat = mazdacan.create_alert_command(packer, cam_msg, ldw=False, steer_required=False)[1]
   out = parse_frame(CAM_LANEINFO, dat)
-  assert out["ERR_BIT"] == 1 and out["LINE_VISIBLE"] == 1 and out["LANE_LINES"] == 2 and out["S1"] == 1
+  assert out["FAULT_CLASS"] == 1 and out["LINE_VISIBLE"] == 1 and out["LANE_LINES"] == 2 and out["S1"] == 1
   assert out["TJA"] == 0 and out["TJA_TRANSITION"] == 0
+
+
+# The camera's own 0x440 on route 85d88b45455d79b3/00000341, and what goes to the cluster for it: boot, idle, TJA
+# in transition, the view flag (byte 7 0x20) and high beams, then the "can't see" fault (class 5) and its end.
+# The class 1 frame is the camera of 55b9388c74f60c82/00000157, faulted from power-on.
+@pytest.mark.parametrize("camera, sent", [
+  ("4361000000000040", "4361000000000040"),
+  ("4361000000000060", "4361000000000040"),
+  ("4201000000001040", "4201000000001040"),
+  ("4201000a00004040", "4201000000004040"),
+  ("4201000000004060", "4201000000004040"),
+  ("0201000a0000f040", "0201000000005040"),
+  ("4300000000011040", "4300000000011040"),
+  ("030000000005f060", "0300000000055040"),
+])
+def test_alert_command_relays_the_camera_fault_class(packer, camera, sent):
+  cam_msg = parse_frame(CAM_LANEINFO, bytes.fromhex(camera))
+  assert mazdacan.create_alert_command(packer, cam_msg, ldw=False, steer_required=False)[1].hex() == sent
+
+
+# the camera's bits create_alert_command passed on when it knew only ERR_BIT, the class's lowest bit
+ALERT_KEEP_MASK = 0x4367000000015040
+
+
+@pytest.mark.parametrize("fault_class", range(8))
+def test_alert_command_changes_no_other_bit(packer, fault_class):
+  """Class 0 and 1 give the frame of before the class was read; every other class differs from it in its own bits only."""
+  for other in (0, 0xFFFFFFFFFFF8FFFF, 0x0201000A0000F040, 0x4224000000001060):
+    camera = other | fault_class << 16
+    cam_msg = parse_frame(CAM_LANEINFO, camera.to_bytes(8, "big"))
+    out = int.from_bytes(mazdacan.create_alert_command(packer, cam_msg, ldw=False, steer_required=False)[1], "big")
+    assert out == camera & ALERT_KEEP_MASK | fault_class << 16
 
 
 @pytest.mark.parametrize("steer_required", [False, True])
@@ -42,7 +74,7 @@ def test_alert_command_sends_the_frame_the_cluster_draws(packer, steer_required)
   # On-car map 2026-09-30: the cluster draws the hands-on-wheel text only with the 0b111 code
   # and HANDS_ON_STEER_WARN_2 together; (0,1,0), (0,1,1), (7,1,0) and (0,0,1) draw nothing.
   cam_msg = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_LINES": 1, "BIT1": 1,
-             "BIT2": 0, "BIT3": 0, "NO_ERR_BIT": 0, "ERR_BIT": 0,
+             "BIT2": 0, "BIT3": 0, "NO_ERR_BIT": 0, "FAULT_CLASS": 0,
              "TJA": 0, "TJA_TRANSITION": 0, "S1": 0, "S1_HBEAM": 0}
   dat = mazdacan.create_alert_command(packer, cam_msg, ldw=False, steer_required=steer_required)[1]
   assert hands_code(dat) == ((0b111, 1, 1) if steer_required else (0, 0, 0))

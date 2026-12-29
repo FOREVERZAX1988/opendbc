@@ -235,6 +235,8 @@ typedef struct {
 // where (read_us[0] is the read inside the burst). With echo_addr set, the receiver reports the value it took, and the
 // panda finds the read from the cycles whose frame was not taken (race_echo says whether a frame of ours was), then holds
 // the bus across that read instead.
+// A receiver that drops the sender's frame as a repeat of ours, and keeps our last one, loses nothing by a missed read while
+// openpilot asks for the same. With hold_every set the bus is held only once its echo shows it behind our frames, and rarely.
 // A hold keeps every frame above hold_addr off the bus with the sender's. keep_addrs names frames on the bus a hold must
 // not hold back: one due ahead of it goes out first, the hold waiting for it as long as the read still comes after ours
 // (the panda's race_bus_hold.h).
@@ -256,6 +258,7 @@ typedef struct {
   uint8_t echo_byte;       // the byte of it that moves whenever the value it took does
   uint32_t read_us[RACE_READS];  // where the read can fall, this long before the beacon's start; [0] is inside the burst, 0 ends the list
   uint32_t keep_addrs[RACE_KEEPS];  // standard IDs a hold waits for rather than hold back; 0 ends the list
+  uint32_t hold_every;     // 0: a hold in every cycle at risk; else only while the echo shows a frame of ours missed, one in this many cycles
   bool probe;              // raced with no bus hold, for the parked test that finds the read
 } RaceSlot;
 
@@ -461,20 +464,17 @@ typedef struct {
   uint32_t mazda_engage_btn_frames;   // radar teardown: CRZ_BTNS frames since the last SET/RES press
   uint32_t mazda_main_off_samples;    // radar teardown: PEDALS samples with both cruise bits low
   // the angle EPS (mazda_angle.h, MAZDA_PARAM_ANGLE)
-  uint32_t mazda_angle_fb_ts;         // last 0x6B2 that allowed DRIVE
+  uint32_t mazda_angle_fb_ts;         // last 0x219 that allowed DRIVE
   uint32_t mazda_angle_meas_ts;       // last 0x082 with a good checksum
   uint32_t mazda_angle_speed_ts;      // last 0x202 ENGINE_DATA (angle mode)
-  uint32_t mazda_angle_fb_addr;       // the fast feedback ID of the current sequence (0x219 or 0x6B2; 0 = none)
-  uint32_t mazda_angle_fb_want;       // the fast feedback ID of the build the last good IDENT page named (0 = none yet)
-  uint8_t mazda_angle_fb_counter;     // last good 0x6B2's counter
-  uint8_t mazda_angle_fb_streak;      // unbroken 0x6B2 sequence up to it, counter 0 counting as one (max 2)
-  bool mazda_angle_fb_skipped;       // the last good 0x6B2 came after one missed frame
+  uint8_t mazda_angle_fb_counter;     // last good 0x219's counter
+  uint8_t mazda_angle_fb_streak;      // unbroken 0x219 sequence up to it, counter 0 counting as one (max 2)
+  bool mazda_angle_fb_skipped;       // the last good 0x219 came after one missed frame
   bool mazda_angle_fb_counter_seen;
-  bool mazda_angle_fb_ok;             // last good 0x6B2: far enough into a sequence, ARMED, REF_LATCHED, no FAULT
+  bool mazda_angle_fb_ok;             // last good 0x219: far enough into a sequence, ARMED, REF_LATCHED, no FAULT
   bool mazda_angle_meas_seen;
   bool mazda_angle_speed_seen;
   bool mazda_angle_build_ok;          // a good 0x6B3 IDENT page with the BUILD this mode speaks
-  uint8_t mazda_angle_build;          // that page's BUILD, the latest (0 = none yet): page LIMIT only from V6
   bool mazda_angle_build_bad;         // a good 0x6B3 this mode does not speak: no DRIVE until the mode is set again
   uint8_t mazda_angle_tx_ctr;         // counter of the last 0x243 that reached the EPS (openpilot's or the forwarded camera's)
   bool mazda_angle_tx_ctr_seen;
@@ -554,9 +554,11 @@ typedef struct {
   bool mazda_radar_race;
   bool mazda_longitudinal;  // radar-teardown longitudinal
   bool mazda_race_probe;  // parked race calibration
+  bool mazda_race_few_holds;  // the race's bus holds wait for a missed frame (mazda_race_slot)
   bool mazda_tja_button;  // declared by the driver: the TJA button owns lateral and MRCC no longer drives the main edge
   bool mazda_eps_hw;
   bool mazda_angle;  // the angle EPS: 0x243 carries M1 angle frames only
+  bool mazda_tpms;  // the vehicle page's tire reads may pass
 } SafetySetup;
 
 typedef struct {

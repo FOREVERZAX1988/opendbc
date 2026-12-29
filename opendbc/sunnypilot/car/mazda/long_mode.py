@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from opendbc.car import Bus, structs
-from opendbc.car.mazda.values import DBC, RACE_PLATFORMS, MazdaFlags, MazdaSafetyFlags, long_capable, race_denied
+from opendbc.car.mazda.values import DBC, RACE_PLATFORMS, MazdaFlags, MazdaSafetyFlags, long_capable, race_denied, race_few_holds
 
 # How openpilot longitudinal takes a Mazda, settled at car start. Two ways to do it: the radar race (the panda
 # splices openpilot's accel into the live radar's CRZ_INFO: the radar keeps engagement, the dash, the standstill
@@ -80,6 +80,8 @@ def apply_long_mode(CP: structs.CarParams, params_dict: dict) -> None:
   CP.flags &= ~MazdaFlags.RADAR_TEARDOWN.value
   safety = CP.safetyConfigs[0]
   safety.safetyParam = (safety.safetyParam & ~MazdaSafetyFlags.LONG.value) | MazdaSafetyFlags.RADAR_RACE.value
+  if race_few_holds([fw.fwVersion for fw in CP.carFw if fw.ecu == 'engine']):
+    safety.safetyParam |= MazdaSafetyFlags.RACE_FEW_HOLDS.value
   # the live radar's tracks, as the interface's radar verdict has them
   CP.radarUnavailable = Bus.radar not in DBC[CP.carFingerprint] or bool(CP.flags & MazdaFlags.G46L_RADAR)
 

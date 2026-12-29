@@ -8,7 +8,7 @@ The tables this side keeps of a V6 image (angle_v6.py, angle_v6_rows.py) against
 its reciprocals, the ceiling and slew rows, the ROM table's two copies and the target clamp. refill_v6.sh runs it before it
 lists an image, so a host with another axis or row never does.
 
-  python -m opendbc.car.mazda.tests.v6_image IMAGE.bin R-S1
+  python -m opendbc.car.mazda.tests.v6_image IMAGE.bin R-S1-ALL
 """
 import hashlib
 import json
@@ -94,11 +94,9 @@ def problems(img: bytes, name: str) -> list[str]:
 
 def identity_problems(img: bytes) -> list[str]:
   """Whether an image is the one this side means by its CAL_ID, by its bytes: the CAL_ID the EPS will send, the image's sha256
-  (angle.V6_IMAGE_SHA256), and that its calibration does not ask for item I, which V6 has not (angle.V6_ITEM_I)."""
+  (angle.V6_IMAGE_SHA256), and that its calibration does not ask for item I, which V6 has not."""
   cal_id, sha = struct.unpack_from(">i", img, CAL_ID_AT)[0], hashlib.sha256(img).hexdigest()
   out = []
-  if cal_id == angle.CAL_ID_V6_PLACEHOLDER:
-    out.append(f"CAL_ID {cal_id:#06x} is the placeholder's")
   if cal_id not in angle.CAL_IDS_V6:
     out.append(f"CAL_ID {cal_id:#06x} is not listed")
   if angle.V6_IMAGE_SHA256.get(cal_id) != sha:

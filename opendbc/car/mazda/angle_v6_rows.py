@@ -12,11 +12,12 @@ those end DRIVE for a second, so the sender stays inside it (angle.AngleFeedback
 without its row here is refused as an unknown calibration.
 ROM_TABLES: the ROM's slot-path limit table, (speeds raw 0.5 km/h, values u): one pair, because a raised image has speeds of its own.
 STOCK_ROW, RAISED_ROW: the cave's ceiling rows, stock's while it raises nothing and the raised one, (speeds, values) too; flat below the
-first speed. MON6: the raised limiter rate's own bound on the same speeds, RAISED_RATE the rate itself.
+first speed. MON6: the raised limiter rate's own bound on the same speeds, RAISED_RATE the rate itself
+(R-S1), RAISED_RATE_ALL R-S1-ALL's.
 RAISE_END_RAW: from this speed on the cave takes STOCK_ROW, raised or not.
 """
 
-# set_G4_1850_1417.json E3_yes, row set G4_1850, sha256 b710c74e7881ee12; compared with image 19393dc82d1a3173
+# set_G4_1850_1417.json E3_yes, row set G4_1850, sha256 b710c74e7881ee12; compared with images 19393dc82d1a3173 and 59f571e2d2d318f9
 # angle_V52.json, sha256 50c0d58b5457cf54
 _CLAMP = (
   4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700, 4700,
@@ -48,8 +49,8 @@ _CLAMP = (
   81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 80, 80, 80, 80,
   80, 80, 80, 80, 80, 80, 80,
 )
-# PLACEHOLDER with angle.V6_IMAGES: R-S1's name stands for the final image
-CLAMP_ROWS: dict[str, tuple[int, ...]] = {"R-S1": _CLAMP}
+# by angle.V6_IMAGES' names
+CLAMP_ROWS: dict[str, tuple[int, ...]] = {"R-S1": _CLAMP, "R-S1-ALL": _CLAMP}
 ROM_TABLES: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = {
   # stock's, in every image that does not raise
   "K": ((20, 40, 60, 80, 100, 120, 160, 200, 240),
@@ -62,4 +63,5 @@ STOCK_FLOOR = 862
 MON6: tuple[int, ...] = (12818, 9031, 8157, 5535, 5296, 5296)
 RAISED_ROW: tuple[tuple[int, ...], tuple[int, ...]] = ((40, 80, 90, 120, 160, 240), (1850, 1417, 1213, 1156, 1065, 733))
 RAISED_RATE: tuple[int, ...] = (8864, 8739, 7946, 5296, 5296, 5296)
+RAISED_RATE_ALL: tuple[int, ...] = (8865, *RAISED_RATE[1:])
 RAISE_END_RAW = 210

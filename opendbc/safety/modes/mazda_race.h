@@ -271,12 +271,20 @@ static bool mazda_race_echo(const CANPacket_t *echo, const CANPacket_t *sent) {
   return taken;
 }
 
-#define MAZDA_RACE_SLOT_CFG(probe_on) { \
+// One hold in this many radar frames, about 8 a second, on a PCM that is held for only once it missed a frame
+// (MAZDA_PARAM_RACE_FEW_HOLDS). Held every cycle, 50 a second, PW67-188K2-E's radar ended cruise four times on two drives
+// (FCW_ALARM 6, no button or pedal; routes ff7df7d6f9c3403b/00000043 and 0000004f, the second with keep_addrs), and a
+// tester's build saw none with fewer than 20 holds in the second before. Why the radar does it is not known.
+// The echo is the accel only: a stop bit in a frame the PCM missed shows nowhere. The brake ECU, which acts on those,
+// takes each frame as it comes.
+#define MAZDA_RACE_HOLD_EVERY 6U
+
+#define MAZDA_RACE_SLOT_CFG(probe_on, every) { \
   .addr = MAZDA_CRZ_INFO, .bus = MAZDA_MAIN, .delay_us = 0U, .max_age_us = MAZDA_RACE_FRESH_US, \
   .period_us = MAZDA_RACE_PERIOD_US, .beacon_addr = MAZDA_PCM_BEACON, \
   .hold_addr = MAZDA_RACE_HOLD_ADDR, .hold_gap_us = 2900U, .hold_after_us = 400U, .hold_lead_us = 200U, \
   .echo_addr = MAZDA_CRZ_EVENTS, .echo_byte = 3U, .read_us = MAZDA_RACE_READS_US, .keep_addrs = MAZDA_RACE_KEEPS, \
-  .probe = (probe_on), \
+  .hold_every = (every), .probe = (probe_on), \
 }
 
 static const RaceSlot *mazda_race_slot(void) {
@@ -291,12 +299,23 @@ static const RaceSlot *mazda_race_slot(void) {
   // nose to tail into the PCM's burst, and ours then ends after the read: seen with the radar's frame starting up to
   // 2.5 ms before 0xFD (a 2.6 s freeze, cruise fault). 2900 is what the panda's longest hold (4 ms) allows.
   // Past MAZDA_RACE_FRESH_US openpilot's request only hands back (mazda_race_build).
-  // The probe's slot (MAZDA_PARAM_RACE_PROBE) differs only in never holding the bus.
-  static const RaceSlot MAZDA_RACE_SLOTS[2] = {
-    MAZDA_RACE_SLOT_CFG(false),
-    MAZDA_RACE_SLOT_CFG(true),
+  // The probe's slot (MAZDA_PARAM_RACE_PROBE) differs only in never holding the bus, the last one in holding it seldom.
+  static const RaceSlot MAZDA_RACE_SLOTS[3] = {
+    MAZDA_RACE_SLOT_CFG(false, 0U),
+    MAZDA_RACE_SLOT_CFG(true, 0U),
+    MAZDA_RACE_SLOT_CFG(false, MAZDA_RACE_HOLD_EVERY),
   };
-  return safety_setup.mazda_radar_race ? &MAZDA_RACE_SLOTS[safety_setup.mazda_race_probe ? 1U : 0U] : NULL;
+  const RaceSlot *slot = NULL;
+  if (safety_setup.mazda_race_probe) {
+    slot = &MAZDA_RACE_SLOTS[1];
+  } else if (safety_setup.mazda_race_few_holds) {
+    slot = &MAZDA_RACE_SLOTS[2];
+  } else if (safety_setup.mazda_radar_race) {
+    slot = &MAZDA_RACE_SLOTS[0];
+  } else {
+    // no race
+  }
+  return slot;
 }
 
 // The cluster draws the lead car from the radar's CRZ_CTRL, which under the race is the radar's own target (a stopped car

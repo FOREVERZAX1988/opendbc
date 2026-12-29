@@ -12,11 +12,9 @@ import pytest
 from opendbc.car.mazda import angle, angle_v6, unasked_torque
 from opendbc.car.mazda.interface import CarInterface
 from opendbc.car.mazda.tests.test_mazda_angle_stack import ThinEpsCar, _sine, phase, run
-from opendbc.car.mazda.unasked_torque import LKAS_EFFECTIVE_MAX, LKAS_EFFECTIVE_MAX_V6, UNASKED_TORQUE_S, UnaskedTorque, camera_asks
+from opendbc.car.mazda.unasked_torque import LKAS_EFFECTIVE_MAX, UNASKED_TORQUE_S, UnaskedTorque, camera_asks
 
 MS = 1_000_000
-BUILDS = [b for b, _ in angle.FIRMWARES]
-CAL = dict(angle.FIRMWARES.keys())
 STOCK_FRAME = "88000020020000c7"         # the camera's 0x243 with lines in sight and nothing asked, 0 km/h to 113 km/h alike (drive 00000200)
 
 
@@ -63,21 +61,15 @@ class TestWatch:
     """No warning on the largest torque seen at each moment. The planted slower fall is told."""
     t, u = zip(*unasked_torque.V6_END_FALL[name], strict=True)
     w = steered()
-    w.most = LKAS_EFFECTIVE_MAX_V6
     assert (go(w, lambda ms: float(np.interp(ms / 1000 / slower, t, u)), 5000) is not None) is told
 
   def test_what_counts_as_a_reading(self):
-    """V6 gives up to 2208 units. An empty frame reads 2048 counts and is never a torque. Every other build: as before."""
-    assert angle_v6.V6_ROWS["R-S1"]["d_max"] * .7217 < LKAS_EFFECTIVE_MAX_V6 < 2044 and LKAS_EFFECTIVE_MAX == 1300
-    for most, in_, out in ((LKAS_EFFECTIVE_MAX, 1300, 1304), (LKAS_EFFECTIVE_MAX_V6, 1800, 1804)):
-      for sign in (1, -1):
-        w = steered()
-        assert w.most == LKAS_EFFECTIVE_MAX
-        w.most = most
-        assert 880 <= go(w, sign * in_, 3000) <= 920
-        w = steered()
-        w.most = most
-        assert go(w, sign * out, 3000) is None and go(w, -2048, 3000, start=3000) is None
+    """V6 gives up to 2208 units. An empty frame reads 2048 counts and is never a torque."""
+    assert LKAS_EFFECTIVE_MAX == 1800 and all(angle_v6.V6_ROWS[n]["d_max"] * .7217 < LKAS_EFFECTIVE_MAX < 2044 for n in angle.V6_IMAGES)
+    for sign in (1, -1):
+      assert 880 <= go(steered(), sign * LKAS_EFFECTIVE_MAX, 3000) <= 920
+      w = steered()
+      assert go(w, sign * (LKAS_EFFECTIVE_MAX + 4), 3000) is None and go(w, -2048, 3000, start=3000) is None
 
   def test_the_edges(self):
     assert go(steered(), 40, 20_000) is None                           # not over it
@@ -127,27 +119,27 @@ class FaultyEpsCar(ThinEpsCar):
   stuck = None
   camera = None
 
-  def __init__(self, build):
+  def __init__(self, cal_id=angle.CAL_ID):
     super().__init__()
-    self.build, self.cal_id = build, CAL[build]
+    self.cal_id = cal_id
 
   def react(self, sends, allowed):
     super().react(sends, allowed)
     self.eps_effective = self.stuck if self.stuck is not None else 600. if self.drive else 0.
 
 
-@pytest.mark.parametrize("build", BUILDS)
+@pytest.mark.parametrize("cal_id", angle.CAL_IDS_V6)
 class TestStack:
-  """The real interface, carState and controller behind the simulated EPS of each listed build."""
+  """The real interface, carState and controller behind the simulated EPS of each listed image."""
 
-  def drive(self, monkeypatch, build, stuck=None, camera=None, after=400, again=300, src=128):
+  def drive(self, monkeypatch, cal_id, stuck=None, camera=None, after=400, again=300, src=128):
     seen, init = [], UnaskedTorque.update
 
     def keep(self, *a):
       init(self, *a)
       seen.append((self.on, self.seen))
     monkeypatch.setattr(unasked_torque.UnaskedTorque, "update", keep)
-    sim, update = FaultyEpsCar(build), CarInterface.update
+    sim, update = FaultyEpsCar(cal_id), CarInterface.update
 
     def echo(self, can_packets):
       # what the panda forwarded comes back as src 128, every 60 ms as the camera sends it
@@ -169,18 +161,18 @@ class TestStack:
     monkeypatch.undo()
     return recs, seen
 
-  def test_more_torque_than_the_older_builds_can_give(self, monkeypatch, build):
-    # 1452 counts, 2012 units: V6 can, and is told. From the others it is no torque
-    _, seen = self.drive(monkeypatch, build, stuck=1452.)
-    assert any(on for on, _ in seen) is (build == angle.V6_BUILD)
+  def test_more_torque_than_the_stock_eps_gives(self, monkeypatch, cal_id):
+    # 1452 counts, 2012 units: V6 can, and is told
+    _, seen = self.drive(monkeypatch, cal_id, stuck=1452.)
+    assert any(on for on, _ in seen)
 
-  def test_healthy(self, monkeypatch, build):
-    recs, seen = self.drive(monkeypatch, build)
+  def test_healthy(self, monkeypatch, cal_id):
+    recs, seen = self.drive(monkeypatch, cal_id)
     assert set(seen) == {(False, False)}
     assert all(r["mode"] == angle.MODE_DRIVE for r in phase(recs, "engaged")[100:] + phase(recs, "again")[100:])
 
-  def test_told_after_openpilot_let_go_and_no_drive_after_it(self, monkeypatch, build):
-    recs, seen = self.drive(monkeypatch, build, stuck=-400., camera=STOCK_FRAME)
+  def test_told_after_openpilot_let_go_and_no_drive_after_it(self, monkeypatch, cal_id):
+    recs, seen = self.drive(monkeypatch, cal_id, stuck=-400., camera=STOCK_FRAME)
     up = next(i for i, (on, _) in enumerate(seen) if on)
     assert abs(up - 600 - UNASKED_TORQUE_S * 100) <= 4
     assert all(on for on, _ in seen[up:1000]) and not any(on for on, _ in seen[1010:]) and all(s for _, s in seen[up:])
@@ -189,10 +181,10 @@ class TestStack:
     assert not any(r["fault_temp"] or r["fault_perm"] for r in recs[:1000])
 
   @pytest.mark.parametrize("src", [128, 0])
-  def test_silent_while_the_cars_lane_keeping_asks(self, monkeypatch, build, src):
+  def test_silent_while_the_cars_lane_keeping_asks(self, monkeypatch, cal_id, src):
     # 0: the panda's relay is not open yet, or it is a dashcam; drive 0000000c--eb4d40dd2a had 314 false ones without it
     asks = bytes([0x88, 0xE7]) + bytes.fromhex(STOCK_FRAME)[2:]
-    _, seen = self.drive(monkeypatch, build, stuck=224., camera=asks.hex(), again=50, src=src)
+    _, seen = self.drive(monkeypatch, cal_id, stuck=224., camera=asks.hex(), again=50, src=src)
     assert set(seen) == {(False, False)}
 
 
@@ -204,7 +196,7 @@ class TestTheCameraAfterV6sOwnEnd:
 
   def drive(self, monkeypatch, torque, asks, src=128):
     """torque(ms since the camera came) once it is there; asks(ms): the camera's request in counts. When it is told, in ms after the camera came."""
-    told, init, sim, update = [], UnaskedTorque.update, FaultyEpsCar(angle.V6_BUILD), CarInterface.update
+    told, init, sim, update = [], UnaskedTorque.update, FaultyEpsCar(), CarInterface.update
 
     def keep(self, *a):
       init(self, *a)
