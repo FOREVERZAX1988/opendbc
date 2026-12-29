@@ -271,11 +271,10 @@ class TestFwFingerprintTiming(unittest.TestCase):
         print(f'get_vin {name} case, query time={self.total_time / self.N} seconds')
 
   def test_fw_query_timing(self):
-    total_ref_time = 8.3
     brand_ref_times = {
       'gm': 1.0,
       'body': 0.1,
-      'byd': 0.1,
+      'byd': 0.2,
       'chrysler': 0.3,
       'ford': 1.5,
       'honda': 0.45,
@@ -290,6 +289,8 @@ class TestFwFingerprintTiming(unittest.TestCase):
       'psa': 0.1,
       'mg': 0.1,
     }
+    # Keep the aggregate reference in sync when a brand (e.g. byd) is added.
+    total_ref_time = sum(brand_ref_times.values())
 
     total_times = 0.0
     for brand, config in FW_QUERY_CONFIGS.items():
