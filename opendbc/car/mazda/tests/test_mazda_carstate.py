@@ -697,12 +697,30 @@ def test_faulted_camera_is_not_the_las_switch():
   assert feed(CI, 0, (CAM_LANEINFO, las_off, 2))[0].invalidLkasSetting
   assert not feed(CI, 1, (CAM_LANEINFO, faulted, 2))[0].invalidLkasSetting
 
+  # class 2 is a passing condition, not a latched fault: the switch still reads off, so MADS stays paused
+  CI = car_interface(alpha_long=False)
+  assert feed(CI, 0, (CAM_LANEINFO, bytes.fromhex("4300000000021040"), 2))[0].invalidLkasSetting
+
   # CAM_LKAS ERR_BIT_1 alone also marks the camera as faulted; same route's frames
   CI = car_interface(alpha_long=False)
   feed(CI, 0, (CAM_LKAS, bytes.fromhex("f8000960020000a7"), 2))
   feed(CI, 1, (CAM_LKAS, bytes.fromhex("08000960020000b6"), 2))
   ret = feed(CI, 2, (CAM_LANEINFO, las_off, 2))[0]
   assert not ret.invalidLkasSetting
+
+
+def test_the_camera_fault_class_and_view_flag():
+  """Route 85d88b45455d79b3/00000341's frames: the view flag some 31 s before the "can't see" fault (class 5), and
+  its end. A condition of the camera, not a steer fault."""
+  CI = car_interface(alpha_long=False)
+  CS = CI.CS
+  assert (CS.camera_fault_class, CS.camera_view_monitor) == (0, False)
+  for i, (dat, want) in enumerate((("4201000a00004040", (0, False)), ("4201000a00004060", (0, True)),
+                                   ("030000000005f060", (5, True)), (None, (5, True)),
+                                   ("0201000a0000f040", (0, False)))):
+    ret, _ = feed(CI, i, *([(CAM_LANEINFO, bytes.fromhex(dat), 2)] if dat else []))
+    assert (CS.camera_fault_class, CS.camera_view_monitor) == want
+    assert not ret.steerFaultPermanent and not ret.steerFaultTemporary and not ret.invalidLkasSetting
 
 
 class TestPermanentFault:
@@ -960,3 +978,42 @@ class TestGasPressed:
     CI = car_interface(alpha_long=True, teardown=True)
     assert self.run(CI, [[g] for g in [0, 4, 0, GAS_PRESSED_HOLD, GAS_PRESSED_ON + 1, 1, 0]]) == \
       [False, True, False, True, True, True, False]
+
+
+class TestKeyOff:
+  """key_off follows 0x9E leaving the run state, the car's own key-off (route 0000007d, D at standstill)."""
+
+  RUN = bytes.fromhex("d000a37000476f84")       # IGNITION_STATE 6
+  KEY_OFF = bytes.fromhex("5000007000000084")   # IGNITION_STATE 2
+
+  def setup_method(self):
+    self.CI = car_interface(alpha_long=False)
+    self.frame = 0
+
+  def step(self, dat=None):
+    self.frame += 1
+    ret, _ = feed(self.CI, self.frame, *([(0x9E, dat, 0)] if dat is not None else []))
+    return ret
+
+  def test_run_then_key_off(self):
+    self.step(self.RUN)
+    assert not self.CI.CS.key_off
+    self.step(self.KEY_OFF)
+    assert self.CI.CS.key_off
+    # it holds with nothing new on the bus
+    self.step(self.KEY_OFF)
+    self.step()
+    assert self.CI.CS.key_off
+
+  def test_back_to_run_clears_it(self):
+    self.step(self.RUN)
+    self.step(self.KEY_OFF)
+    self.step(self.RUN)
+    assert not self.CI.CS.key_off
+
+  def test_nothing_before_the_run_state_is_seen(self):
+    # the parser reads 0 before the first frame, and a drive that starts mid shutdown is not a key-off
+    self.step()
+    assert not self.CI.CS.key_off
+    self.step(self.KEY_OFF)
+    assert not self.CI.CS.key_off

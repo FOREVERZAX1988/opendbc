@@ -8,7 +8,7 @@ The stock-EPS torque path is untouched by the EPS angle mode (M1).
 
 A fixed sweep of torque frames, built by the real mazdacan.create_steering_control, goes through
 the panda's safety model in every torque configuration (no param, EPS_HW, EPS_HW + RADAR_RACE, with and without the retired hold bit 16), with
-driver torque, engagement, timer and the angle mode's own inputs (ENGINE_DATA speed, 0x082, 0x6B2 / 0x219
+driver torque, engagement, timer and the angle mode's own inputs (ENGINE_DATA speed, 0x082, 0x219
 and 0x6B3 frames) interleaved, then a walk over the whole request range at a rate every envelope allows,
 so that any change of max_torque between 0 and 2047 moves a decision (the random part alone never sent a
 request between 1321 and 1650 and could not see the 1650 -> 1320 change of 2a47e33b28). The frame bytes

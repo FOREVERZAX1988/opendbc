@@ -204,6 +204,7 @@
 |Hyundai|Kona Electric 2018-21|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Kona Electric 2022-23|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Kona Electric (with HDA II, Korea only) 2023|Smart Cruise Control (SCC)|[Upstream](#upstream)|
+|Hyundai|Kona Electric (without HDA II) 2024-27|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Kona Electric Non-SCC 2019|No Smart Cruise Control (Non-SCC)|[Community](community)|
 |Hyundai|Kona Hybrid 2020|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Kona Hybrid (without HDA II) 2024-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
@@ -230,6 +231,7 @@
 |Hyundai|Tucson Hybrid 2022-24|All|[Upstream](#upstream)|
 |Hyundai|Tucson Hybrid (without HDA II) 2025-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Tucson Plug-in Hybrid 2023-24|All|[Upstream](#upstream)|
+|Hyundai|Tucson Plug-in Hybrid (without HDA II) 2025-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Veloster 2019-20|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Hyundai|Venue Non-SCC 2021|No Smart Cruise Control (Non-SCC)|[Community](community)|
 |Jeep|Cherokee 2019-23|Adaptive Cruise Control (ACC)|[Dashcam mode](#dashcam)|
@@ -237,6 +239,7 @@
 |Jeep|Grand Cherokee 2019-21|Adaptive Cruise Control (ACC)|[Upstream](#upstream)|
 |Kia|Carnival 2022-24|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|Carnival (China only) 2023|Smart Cruise Control (SCC)|[Upstream](#upstream)|
+|Kia|Carnival (with HDA II, Australia only) 2025|Highway Driving Assist II|[Upstream](#upstream)|
 |Kia|Carnival (without HDA II) 2025-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|Carnival Hybrid (with HDA II) 2025-26|Highway Driving Assist II|[Upstream](#upstream)|
 |Kia|Ceed 2019-21|Smart Cruise Control (SCC)|[Upstream](#upstream)|
@@ -249,6 +252,7 @@
 |Kia|Forte 2022-23|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|Forte Non-SCC 2019|No Smart Cruise Control (Non-SCC)|[Community](community)|
 |Kia|Forte Non-SCC 2021|No Smart Cruise Control (Non-SCC)|[Dashcam mode](#dashcam)|
+|Kia|K4 (without HDA II) 2025-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|K5 2021-24|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|K5 (without HDA II) 2025-26|Smart Cruise Control (SCC)|[Upstream](#upstream)|
 |Kia|K5 Hybrid 2020-22|Smart Cruise Control (SCC)|[Upstream](#upstream)|
@@ -297,7 +301,7 @@
 |Lexus|ES Hybrid 2019-25|All|[Upstream](#upstream)|
 |Lexus|GS F 2016|All|[Upstream](#upstream)|
 |Lexus|IS 2017-19|All|[Upstream](#upstream)|
-|Lexus|IS 2022-24|All|[Upstream](#upstream)|
+|Lexus|IS 2022-25|All|[Upstream](#upstream)|
 |Lexus|LC 2024-25|All|[Upstream](#upstream)|
 |Lexus|LS 2018|All except Lexus Safety System+ A|[Upstream](#upstream)|
 |Lexus|NS 2022-25|All|[Not compatible](#can-bus-security)|
@@ -333,6 +337,7 @@
 |Nissan|Rogue 2018-20|ProPILOT Assist|[Upstream](#upstream)|
 |Nissan|X-Trail 2017|ProPILOT Assist|[Upstream](#upstream)|
 |Peugeot|208 2019-25|Adaptive Cruise Control (ACC) & Lane Assist|[Dashcam mode](#dashcam)|
+|Peugeot|508 2018-20|Adaptive Cruise Control (ACC) & Lane Assist|[Dashcam mode](#dashcam)|
 |Porsche|Macan 2017-24|Adaptive Cruise Control (ACC) & Lane Assist|[Dashcam mode](#dashcam)|
 |Ram|1500 2019-24|Adaptive Cruise Control (ACC)|[Upstream](#upstream)|
 |Ram|2500 2020-24|Adaptive Cruise Control (ACC)|[Upstream](#upstream)|
@@ -402,6 +407,7 @@
 |Toyota|Corolla Cross 2022-25|All|[Not compatible](#can-bus-security)|
 |Toyota|Corolla Cross (Non-US only) 2020-23|All|[Upstream](#upstream)|
 |Toyota|Corolla Cross Hybrid (Non-US only) 2020-22|All|[Upstream](#upstream)|
+|Toyota|Corolla Cross Hybrid (Taiwan only) 2026|All|[Upstream](#upstream)|
 |Toyota|Corolla Hatchback 2019-22|All|[Upstream](#upstream)|
 |Toyota|Corolla Hybrid 2020-22|All|[Upstream](#upstream)|
 |Toyota|Corolla Hybrid (South America only) 2020-23|All|[Upstream](#upstream)|

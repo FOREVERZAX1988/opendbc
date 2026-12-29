@@ -34,10 +34,14 @@ SOURCE_SHA256 = {
   "frames_m1.json": "a01ab9c38614bf2f3f90799e74e538df50bd8892825bdbb5a5858f7177bdd36a",
   "logged_243.json": "3c167c7845678900511dc65e0cb4ec405e1e20621c6f54af2c01aa542daddbd6",
 }
-ANGLE_FW = b'KSD5+3210X+C+00' + b'\x00' * 9
+ANGLE_FW = b'KSD5+3210X+D+00' + b'\x00' * 9        # V6
+OLD_ANGLE_FW = b'KSD5+3210X+C+00' + b'\x00' * 9    # every angle firmware before it
 V4_CAL_ID = 0x13B7  # cal_target_r9b: the block v3, v4 and v5 carry, refused with all of them
 STOCK_FW = b'KSD5-3210X-C-00' + b'\x00' * 9
 CAL_ID = angle.CAL_ID
+# what each released EPS says on its IDENT page: v5.1, v5.2 and v5.3, all refused, and V6 (its newest image)
+OLD_CAL_OF = {0x13: 0xFA90, 0x14: 0xFA90, 0x15: 0x6ADB}
+CAL_OF = {**OLD_CAL_OF, angle.V6_BUILD: angle.CAL_ID}
 
 
 def _load(name):
@@ -62,7 +66,7 @@ def slow(counter=0, page=Page.IDENT, build=angle.BUILD_ID, layout=angle.LAYOUT_V
          at_limit=False):
   """A layout 4 0x6B3. payload: bytes 4-6, default the IDENT page's BUILD and a CAL_ID (zeros on other pages)."""
   if payload is None:
-    payload = [build, *CAL_ID.to_bytes(2, "big")] if page == Page.IDENT else [0, 0, 0]
+    payload = [build, *CAL_OF.get(build, CAL_ID).to_bytes(2, "big")] if page == Page.IDENT else [0, 0, 0]
   return _fb_frame(angle.FB_SLOW_ADDR, [(layout << 4) | (counter & 0xF),
                                         ((page << 5) | (int(tgt_clamp) << 4) | (int(at_limit) << 3)) & 0xFF, 0, 0, *payload])
 
@@ -78,10 +82,11 @@ def motor_payload(hands=0, oppose=False, sign=False, motor=0, shaper_clamp=False
   return [*(motor & 0xFFFF).to_bytes(2, "big"), int(shaper_clamp) | (hands << 1) | (int(oppose) << 3) | (int(sign) << 4)]
 
 
-def speed_payload(used_kph=0., target_kph=None, bad=False, subst=False):
-  """Page SPEED's bytes 4-6: SPEED_BAD, SUBST, SPD_TARGET, SPD_USED (0.5 km/h)."""
+def speed_payload(used_kph=0., target_kph=None, bad=False, subst=False, held=False):
+  """Page SPEED's bytes 4-6: SPEED_BAD, SUBST, AUTH_HELD bit 20, SPD_TARGET, SPD_USED (0.5 km/h)."""
   target_kph = used_kph if target_kph is None else target_kph
-  w = (int(bad) << 23) | (int(subst) << 22) | ((round(target_kph * 2) & 0x3FF) << 10) | (round(used_kph * 2) & 0x3FF)
+  w = ((int(bad) << 23) | (int(subst) << 22) | (int(held) << 20) | ((round(target_kph * 2) & 0x3FF) << 10) |
+       (round(used_kph * 2) & 0x3FF))
   return list(w.to_bytes(3, "big"))
 
 
@@ -182,6 +187,7 @@ class TestDetection:
   def test_regex_admits_the_angle_image(self):
     import re
     assert re.fullmatch(FW_QUERY_CONFIG.fw_version_regex, ANGLE_FW)
+    assert re.fullmatch(FW_QUERY_CONFIG.fw_version_regex, OLD_ANGLE_FW)
     assert re.fullmatch(FW_QUERY_CONFIG.fw_version_regex, STOCK_FW)
 
   def test_angle_eps_on_cx5_2022(self):
@@ -223,9 +229,9 @@ class TestDetection:
               "tireStiffnessRearPerMass", "rotationalInertiaPerMass"):
       assert getattr(CP, k) == pytest.approx(getattr(ref, k)), k
     # the driving model: the row's body with the fitted steer ratio and understeer; the limits keep the row's model
-    assert CP.steerRatio == pytest.approx(angle.ANGLE_DRIVE_STEER_RATIO)
+    assert CP.steerRatio == pytest.approx(angle.ANGLE_DRIVE_MODEL[CAR.MAZDA_CX5][0])
     assert CP.wheelbase == pytest.approx(angle.PANDA_WHEELBASE)
-    assert calc_slip_factor(VehicleModel(CP)) == pytest.approx(-0.0012, rel=2e-3)
+    assert calc_slip_factor(VehicleModel(CP)) == pytest.approx(-0.0014, rel=2e-3)
     assert calc_slip_factor(angle.panda_vm()) == pytest.approx(angle.PANDA_SLIP_FACTOR, rel=1e-6)
     # at speed it asks for more angle per lateral accel than the row, so the row's angle limits never allow more
     for v in (15., 20., 30., 40.):
@@ -236,15 +242,33 @@ class TestDetection:
     assert stock.tireStiffnessFactor == pytest.approx(0.7) and stock.steerControlType == structs.CarParams.SteerControlType.torque
 
   @pytest.mark.parametrize("car", [c for c in CAR if c not in (CAR.MAZDA_CX5, CAR.MAZDA_CX5_2022)])
-  def test_angle_eps_in_any_other_mazda_steers_with_its_own_specs(self, car):
+  def test_angle_eps_in_any_other_mazda_steers_with_its_own_body(self, car):
     # owner 2026-12-07: the EPS is the requirement, any Mazda; the panda row stays the CX-5's
+    from opendbc.car.vehicle_model import VehicleModel
     CP = _get_params([ANGLE_FW], car)
     assert not CP.dashcamOnly
     assert CP.flags & MazdaFlags.ANGLE_EPS and CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.ANGLE
     assert CP.steerControlType == structs.CarParams.SteerControlType.angle
     own = car.config.specs
-    assert CP.wheelbase == pytest.approx(own.wheelbase) and CP.steerRatio == pytest.approx(own.steerRatio)
-    assert CP.tireStiffnessFactor == pytest.approx(own.tireStiffnessFactor)
+    assert CP.wheelbase == pytest.approx(own.wheelbase)
+    sr, tsf = angle.ANGLE_DRIVE_MODEL.get(str(car), (own.steerRatio, own.tireStiffnessFactor))
+    assert CP.steerRatio == pytest.approx(sr) and CP.tireStiffnessFactor == pytest.approx(tsf)
+    # the fitted model needs at least the platform specs' angle at speed, never less
+    stock = _get_params([STOCK_FW], car)
+    for v in (15., 20., 30., 40.):
+      assert VehicleModel(CP).get_steer_from_curvature(1. / v ** 2, v, 0.) >= VehicleModel(stock).get_steer_from_curvature(1. / v ** 2, v, 0.), v
+
+  def test_angle_drive_model_platforms_exist(self):
+    assert set(angle.ANGLE_DRIVE_MODEL) <= {str(c) for c in CAR}
+    assert set(angle.ANGLE_MODEL_BODIES) <= set(angle.ANGLE_DRIVE_MODEL)
+
+  @pytest.mark.parametrize("car", list(CAR))
+  def test_the_older_angle_eps_is_the_stock_torque_eps(self, car):
+    # the angle firmware before V6 steers by torque as the image it was built from, on every platform: the same CarParams
+    old, stock = _get_params([OLD_ANGLE_FW], car), _get_params([STOCK_FW], car)
+    assert not old.flags & MazdaFlags.ANGLE_EPS and not old.safetyConfigs[0].safetyParam & MazdaSafetyFlags.ANGLE and not old.dashcamOnly
+    assert old.steerControlType == structs.CarParams.SteerControlType.torque and old.lateralTuning.which() == "torque"
+    assert old.to_bytes() == stock.to_bytes()
 
   def test_unknown_modified_image_is_dashcam(self):
     for fw in (b'KSD5+3210X+Z+00' + b'\x00' * 9, b'KBST+3210X+A+00' + b'\x00' * 9):
@@ -271,11 +295,11 @@ SPEED_EVERY = 8   # carState frames between the automatic SPEED pages (the EPS s
 
 def _feed(fb, frames, dt=0.01, speed=0., eps_speed=None):
   """One carState frame, one CAN batch dt after the last: the given frames. speed: ENGINE_DATA in km/h. Every SPEED_EVERY
-  frames that carry a 0x6B2 with a non-zero counter and no 0x6B3, a SPEED page at eps_speed (default speed) goes with it,
-  unless fb._test_no_speed."""
+  frames that carry a 0x219 with a non-zero counter and no 0x6B3, a SPEED page at eps_speed (default speed) goes with it,
+  unless fb._test_no_speed; with AUTH_HELD while fb._test_held."""
   t = getattr(fb, "_test_t", 0) + int(dt * 1e9)
   fb._test_t = t
-  ctrs = [d[6] & 0xF for addr, d in frames if addr in angle.FB_FAST_ADDRS.values() and len(d) == 8]
+  ctrs = [d[6] & 0xF for addr, d in frames if addr == angle.FB_FAST_ADDR and len(d) == 8]
   if angle.CTR_RESTART in ctrs:
     fb._test_n = 0   # a new run: its first SPEED page with the next non-zero counter
   if (not getattr(fb, "_test_no_speed", False) and ctrs and ctrs[0] != angle.CTR_RESTART
@@ -283,7 +307,8 @@ def _feed(fb, frames, dt=0.01, speed=0., eps_speed=None):
     n = getattr(fb, "_test_n", 0)
     fb._test_n = n + 1
     if n % SPEED_EVERY == 0:
-      frames = [(angle.FB_SLOW_ADDR, slow(ctrs[0], Page.SPEED, payload=speed_payload(speed if eps_speed is None else eps_speed))),
+      kph = speed if eps_speed is None else eps_speed
+      frames = [(angle.FB_SLOW_ADDR, slow(ctrs[0], Page.SPEED, payload=speed_payload(kph, held=getattr(fb, "_test_held", False)))),
                 *frames]
   for addr, d in frames:
     fb.add_frame(addr, d, t)
@@ -293,13 +318,14 @@ def _feed(fb, frames, dt=0.01, speed=0., eps_speed=None):
 READY_CTRS = (1, 2)
 
 
-def _ready_fb(reason=Reason.NO_REQUEST, build=angle.BUILD_ID):
-  """A run from its start: IDENT (BUILD build) and counter 0, then counters 1 and 2: ready as soon as the stream is."""
+def _ready_fb(reason=Reason.NO_REQUEST, build=angle.BUILD_ID, cal_id=None):
+  """A run from its start: IDENT (BUILD build, its CAL_ID or cal_id) and counter 0, then counters 1 and 2: ready as soon as
+  the stream is."""
   fb = AngleFeedback()
-  a = angle.FB_FAST_ADDRS.get(build, angle.FB_FAST_ADDR)   # each listed build on its own ID
-  _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, build=build)), (a, fast(0, reason, addr=a))])
+  payload = None if cal_id is None else [build, *cal_id.to_bytes(2, "big")]
+  _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, build=build, payload=payload)), (angle.FB_FAST_ADDR, fast(0, reason))])
   for c in READY_CTRS:
-    _feed(fb, [(a, fast(c, reason, addr=a))])
+    _feed(fb, [(angle.FB_FAST_ADDR, fast(c, reason))])
   return fb
 
 
@@ -415,14 +441,14 @@ class TestFeedback:
     assert fb.ready
 
   def test_stale(self):
-    # no 0x6B2 while CAN batches keep coming (0x082 every 10 ms here): fresh for FB_HOST_MAX_AGE_S of host time
+    # no 0x219 while CAN batches keep coming (0x082 every 10 ms here): fresh for FB_HOST_MAX_AGE_S of host time
     fb = _ready_fb()
     for _ in range(round(angle.FB_HOST_MAX_AGE_S / 0.01)):
       _feed(fb, [])
     assert fb.ready
     _feed(fb, [])
     assert not fb.ready
-    # one 50 ms gap in delivery with nothing at all, then the batch that was held up, 0x6B2 in it: fresh
+    # one 50 ms gap in delivery with nothing at all, then the batch that was held up, 0x219 in it: fresh
     fb = _ready_fb()
     _feed(fb, [(angle.FB_FAST_ADDR, fast(3))], dt=0.05)
     assert fb.ready
@@ -461,18 +487,32 @@ class TestFeedback:
     assert not fb.ready
 
   def test_build_and_layout(self):
-    bad = [*(slow(0, build=b) for b in (0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0B, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x15)),
+    bad = [*(slow(0, build=b) for b in (0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0B, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17)),
            slow(4, build=0x00),  # wrong build
            slow(4, Page.LAW, layout=1), slow(4, layout=2), slow(4, Page.SPEED, layout=3), slow(4, layout=3), slow(4, layout=4), slow(4, layout=6),
            slow(4, layout=0),  # wrong layout (3 is revision 2.2's)
            slow(0, Page.LOOP), slow(0, Page.LAW), slow(0, Page.SPEED),  # a run that does not start on IDENT
-           slow(4, 6), slow(4, 7),  # pages layout 4 does not have
+           slow(4, 7),  # a page layout 5 does not have
            _fb_frame(angle.FB_SLOW_ADDR, [0x10, 0x01, 0x7F, 0, 0, 0, 0])]  # a layout 1 frame
     for frame in bad:
       fb = _ready_fb()
       _feed(fb, [(angle.FB_SLOW_ADDR, frame)])
       _feed(fb, [(angle.FB_SLOW_ADDR, slow(4)), (angle.FB_FAST_ADDR, fast(3))])
       assert not fb.ready and fb.permanent_fault, frame.hex()  # sticky
+
+  def test_limit_page(self):
+    # the LIMIT page (6): a status frame like any other, kept for the logs; before an IDENT page it says nothing
+    fb = AngleFeedback()
+    _feed(fb, [(angle.FB_SLOW_ADDR, slow(3, Page.LIMIT, payload=[5, 128, 0x03]))])
+    assert fb.limit is None and fb.limit_pages == 0 and not fb.permanent_fault
+    fb = _ready_fb()
+    c = READY_CTRS[-1]
+    for i in range(36):
+      c = angle.next_counter(c)
+      page = [(angle.FB_SLOW_ADDR, slow(c, Page.LIMIT, payload=[5, 128, 0x7F]))] if i % 4 == 0 else []
+      _feed(fb, [*page, (angle.FB_FAST_ADDR, fast(c))])
+    assert fb.ready and not fb.permanent_fault and fb.limit_pages == 9
+    assert (fb.limit["set_id"], fb.limit["env_k"], fb.limit["limit_flags"]) == (5, 512, 0x7F)
 
   def test_build_only_on_ident(self):
     # byte 4 is the build on IDENT only: on the other pages it is payload and never checked
@@ -490,17 +530,13 @@ class TestFeedback:
     assert fb.cal_id == CAL_ID
 
   def test_seeds_read_for_logs(self):
-    # page LAW byte 5 bits 6:0 are SEEDS, the engage-seed routine's write count; telemetry only. Page 4 (TBAR's old id) on
-    # 0x13: a protocol error
+    # page LAW byte 5 bits 6:0 are SEEDS, the engage-seed routine's write count; telemetry only
     fb = _ready_fb()
     assert fb.seeds is None
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(3, Page.LAW, payload=law_payload(seeds=0)))])
     assert fb.seeds == 0 and fb.ready
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(4, Page.LAW, payload=law_payload(latched=True, seeds=0x7E)))])
     assert fb.seeds == 0x7E and fb.ready and fb.cause == angle.Cause.NONE
-    fb = _ready_fb(build=0x13)
-    _feed(fb, [(angle.FB_SLOW_ADDR, slow(5, Page.TRIM, payload=[0, 0x10, 0xFE]))])
-    assert fb.protocol_bad and fb.permanent_fault and fb.cause == angle.Cause.PROTOCOL
 
   def test_cal_invalid_is_permanent(self):
     fb = _ready_fb()
@@ -538,7 +574,7 @@ class TestJitter:
     import random
     rng = random.Random(seed)
     fb, sender = AngleFeedback(), AngleSender()
-    t_eps = 0.     # ms, next 0x6B2 on the bus
+    t_eps = 0.     # ms, next 0x219 on the bus
     eps_ctr, zeros, n = 0, 2, 0
     read_ms, batches, out, drive = 0., [], [], False
     while read_ms < seconds * 1000.:
@@ -580,7 +616,7 @@ class TestJitter:
     assert out[engaged][0] < 3000.
     assert all(r[2] and r[3] for r in out[engaged:]), [r for r in out[engaged:] if not (r[2] and r[3])][:3]
     assert max(r[1] for r in out) == 5 and max(b[0] - a[0] for a, b in zip(out, out[1:], strict=False)) >= 45.
-    # a host-clock rule at the panda's 48 ms would have tripped: updates carrying a 0x6B2 lie further apart
+    # a host-clock rule at the panda's 48 ms would have tripped: updates carrying a 0x219 lie further apart
     with_fb = [r[0] for r in out if r[4]]
     assert max(b - a for a, b in zip(with_fb, with_fb[1:], strict=False)) > 48.
 
@@ -588,22 +624,22 @@ class TestJitter:
     out = self._drive(1, 10., stop_at=8.)
     gone = [r for r in out if r[0] > 8000.]
     stale_at = next(r[0] for r in gone if not r[2])
-    # the last 0x6B2 went out before 8.0 s; stale within the host window plus one delivery gap
+    # the last 0x219 went out before 8.0 s; stale within the host window plus one delivery gap
     assert stale_at - 8000. <= angle.FB_HOST_MAX_AGE_S * 1000. + 50.
     assert not any(r[3] for r in out if r[0] >= stale_at)
 
 
 EPS_TICK_MS = 4
-FB_MAX_AGE_MS = 48   # four 0x6B2 periods
+FB_MAX_AGE_MS = 48   # four 0x219 periods
 
 
 # ---- sender ----
 class Run:
   """Drives an AngleSender with fresh feedback every frame."""
 
-  def __init__(self, reason=Reason.NO_REQUEST, build=angle.BUILD_ID):
+  def __init__(self, reason=Reason.NO_REQUEST):
     self.s = AngleSender()
-    self.fb = _ready_fb(reason, build)
+    self.fb = _ready_fb(reason)
     self.ctr = 3
     self.reason = reason
 
@@ -738,7 +774,9 @@ class TestSender:
 
   def test_grace_for_steering(self):
     r = self._engaged()
-    modes = [r.step(reason=Reason.NO_REQUEST)[0] for _ in range(angle.ENGAGE_GRACE_FRAMES + 2)]
+    # revision 3.3 H1 (hold 2): the window was ENGAGE_GRACE_FRAMES + 2 frames, which the STANDBY after the drop no longer
+    # outlasts (the next DRIVE comes STANDBY_HOLD_FRAMES later); it ends on the drop's last STANDBY frame, assertions unchanged
+    modes = [r.step(reason=Reason.NO_REQUEST)[0] for _ in range(angle.ENGAGE_GRACE_FRAMES - 1 + angle.STANDBY_HOLD_FRAMES)]
     assert modes[:angle.ENGAGE_GRACE_FRAMES - 1] == [angle.MODE_DRIVE] * (angle.ENGAGE_GRACE_FRAMES - 1)
     assert modes[-1] == angle.MODE_STANDBY
     assert r.s.not_running
@@ -747,7 +785,7 @@ class TestSender:
   def test_drops_at_once(self, block):
     r = self._engaged()
     if block == "jump":
-      r.ctr = angle.next_counter(angle.next_counter(r.ctr))  # two missed 0x6B2
+      r.ctr = angle.next_counter(angle.next_counter(r.ctr))  # two missed 0x219
     mode, _ = r.step(lat_active=block != "lat", ref_latched=block != "unlatched", fault=block == "fault", armed=block != "unarmed",
                      rejected=block == "rejected", reason=Reason.STEERING)
     if block == "stale":
@@ -940,8 +978,108 @@ class TestTargetClamp22:
       mode, target = r.s.update(True, 400., 0., 1., r.fb, False)
       if i > angle.STANDBY_HOLD_FRAMES:
         assert mode == angle.MODE_DRIVE
-    assert abs(target) <= r.fb.eps_clamp_deg * angle.DEG_TO_CAN + 0.5
-    assert abs(target) >= r.fb.eps_clamp_deg * angle.DEG_TO_CAN - 1   # it reached it
+    cap = r.fb.eps_clamp_deg * angle.DEG_TO_CAN
+    assert abs(target) <= min(cap, r.fb.eps_clamp_deg * angle.DEG_TO_CAN) + 0.5
+    assert abs(target) >= cap - 1           # it reached it
+
+  # ---- V6's row is V5.2's (COORD-659)
+
+  def _speeding_up(self, sign=1, accel=3., v0=30., v1=135., low=0., row=None):
+    """The plan far past every limit while the car speeds up: (0x6B3 with TGT_CLAMP, DRIVE lost, [(km/h, target)]). The EPS
+    sets TGT_CLAMP while its last target is past its row at the speed it reads right then; the sender learns that speed from a
+    SPEED page every 80 ms or so. low: how much vEgoRaw reads under the true speed, km/h."""
+    r = Run()
+    row = row or angle.V6_CLAMP[angle.V6_BUILD, angle.CAL_ID]
+    kph, target, clamped, lost, out, wheel = v0, 0, 0, 0, [], 0.
+    for i in range(int((v1 - v0) / 3.6 / accel * 100) + 400):
+      if i > 400:
+        kph += accel * 3.6 * 0.01
+      used, drive = int(kph * 2) / 2, r.s.drive
+      over = drive and abs(target) > row[int(kph * 2)]
+      clamped += over
+      c, speed = r.ctr, i % 8 == 0
+      _feed(r.fb, [(angle.FB_SLOW_ADDR, slow(c, Page.SPEED if speed else Page.MOTOR, tgt_clamp=over,
+                                             payload=speed_payload(used) if speed else motor_payload())),
+                   (angle.FB_FAST_ADDR, fast(c, Reason.STEERING if drive else Reason.NO_REQUEST))], speed=used)
+      r.ctr = angle.next_counter(c)
+      mode, target = r.s.update(True, sign * 200., wheel, (kph - low) / 3.6, r.fb, False)
+      lost += drive and mode != angle.MODE_DRIVE
+      wheel = target / angle.DEG_TO_CAN
+      out.append((kph, target))
+    return clamped, lost, out
+
+  @pytest.mark.parametrize("accel,low", [(3., 0.), (3., 1.), (3., 2.), (3., 3.), (4., 1.), (4.5, 1.)])     # from 5 m/s^2 the target cannot
+  # fall as fast as any limit does under 40 km/h (its own rate limit)
+  def test_v6_with_a_wheel_speed_that_reads_low(self, accel, low):
+    assert self._speeding_up(accel=accel, low=low)[:2] == (0, 0)
+
+  @pytest.mark.parametrize("sign", [1, -1])
+  def test_v6_never_asks_past_its_row_while_speeding_up(self, sign):
+    clamped, lost, out = self._speeding_up(sign=sign)
+    assert (clamped, lost) == (0, 0)
+    row, s = angle.V6_CLAMP[angle.V6_BUILD, angle.CAL_ID], AngleSender()
+    for kph, target in out[600:]:           # and it asks for nearly all openpilot allows
+      assert abs(target) >= min(row[min(600, int(kph * 2) + 6)], s.max_angle(kph / 3.6) * 10) - 2, (kph, target)
+
+  @pytest.mark.parametrize("accel,low", [(a, b) for a in (-1., -3., -6., -9.) for b in (0., -1., 1., 3.)])
+  def test_v6_slowing_down(self, accel, low):
+    assert self._speeding_up(accel=accel, low=low, v0=135., v1=2.)[:2] == (0, 0)
+
+  def test_a_row_like_the_first_v6_ones_drops_drive(self):
+    """The run above is no empty one: with the lower row of the images up to k22 the EPS would clamp what is asked for now, and DRIVE ends."""
+    row = [round(x * 0.87) if 80 <= k < 210 else x for k, x in enumerate(angle.V6_CLAMP[angle.V6_BUILD, angle.CAL_ID])]
+    clamped, lost, _ = self._speeding_up(row=row)
+    assert clamped >= 3 and lost >= 1
+
+  @pytest.mark.parametrize("cal_id", angle.CAL_IDS_V6)
+  def test_the_v6_row_is_v52s(self, cal_id):
+    """The row the EPS's cap is made from here: the cap plus 0.2 deg, to the 0.1 deg, and it never rises."""
+    row = angle.V6_CLAMP[angle.V6_BUILD, cal_id]
+    assert len(row) == 601 and max(row) <= angle.PANDA_MAX_ANGLE and all(b <= a for a, b in zip(row, row[1:], strict=False))
+    fb = AngleFeedback()
+    for raw in range(601):
+      fb.speed = {"speed_used_kph": raw / 2}
+      assert abs(row[raw] - min(fb.eps_clamp_deg * angle.DEG_TO_CAN + 2, angle.PANDA_MAX_ANGLE)) <= 1, raw
+    path = os.environ.get("V6_CLAMP_JSON", "")
+    if not os.path.exists(path):
+      pytest.skip("the row's own file is not beside this repo")
+    with open(path) as f:
+      assert list(row) == json.load(f)["new"]
+
+  @pytest.mark.parametrize("pair", list(angle.FIRMWARES))
+  def test_every_image_has_the_same_cap(self, pair):
+    """openpilot's own limit is the smaller one at every speed, on every image."""
+    fb, s = AngleFeedback(), AngleSender()
+    fb.firmware = pair
+    for raw in range(601):
+      fb.speed = {"speed_used_kph": raw / 2}
+      assert fb.eps_clamp_deg == min(angle.eps_clamp_vm(max(raw / 2 - 2., 0.) / 3.6), angle.PANDA_MAX_ANGLE / angle.DEG_TO_CAN)
+      assert min(s.max_angle(raw / 7.2), 470.) <= fb.eps_clamp_deg, raw
+    fb.speed = None
+    assert fb.eps_clamp_deg is None
+
+  @pytest.mark.parametrize("known", [{}, {(angle.V6_BUILD, 0x1234): (4700,) * 601}])
+  def test_a_v6_image_without_its_row_does_not_steer(self, monkeypatch, known):
+    """No older and no default row in its place: a clamp row this side does not know means no angle steering at all."""
+    monkeypatch.setattr(angle, "V6_CLAMP", known)
+    r = Run()
+    assert r.fb.cal_bad and r.fb.cause == angle.Cause.CAL_UNKNOWN
+    assert all(r.step()[0] == angle.MODE_STANDBY for _ in range(60))
+    monkeypatch.undo()
+    r = Run()
+    assert not r.fb.cal_bad and [r.step()[0] for _ in range(angle.STANDBY_HOLD_FRAMES + 1)][-1] == angle.MODE_DRIVE
+
+  def test_a_v6_image_with_an_unknown_number_does_not_steer(self):
+    """Another clamp row comes with another CAL_ID (the builder's rule): one that is not listed never steers, whatever rows are here."""
+    unknown = 0x7ABC
+    assert unknown not in angle.CAL_IDS_V6 and angle.V6_CLAMP
+    r = Run()
+    ident = lambda c: slow(c, payload=[angle.V6_BUILD, *unknown.to_bytes(2, "big")])  # noqa: E731
+    r = Run()
+    for _ in range(3):
+      _feed(r.fb, [(angle.FB_SLOW_ADDR, ident(r.ctr)), (angle.FB_FAST_ADDR, fast(r.ctr))], speed=72.)
+      r.ctr = angle.next_counter(r.ctr)
+    assert r.fb.cause == angle.Cause.CAL_UNKNOWN and all(r.step()[0] == angle.MODE_STANDBY for _ in range(60))
 
   def test_tgt_clamp_drops_and_holds_off(self):
     r = TestSender()._engaged()
@@ -1000,10 +1138,11 @@ class TestCeilingStep:
     r = self._engaged_at(v0)
     for _ in range(600):
       _, last = r.step(v=v0, desired=-400., wheel=-200., reason=Reason.STEERING)
-    assert last == round(-r.s.max_angle(v0) * angle.DEG_TO_CAN)
+    limit = lambda v: round(-min(r.s.max_angle(v), r.fb.eps_clamp_deg) * angle.DEG_TO_CAN)  # noqa: E731  (the smaller of the two)
+    assert last == limit(v0) and last >= round(-r.s.max_angle(v0) * angle.DEG_TO_CAN)
     targets = [r.step(v=v1, desired=-400., wheel=-200., reason=Reason.STEERING)[1] for _ in range(100)]
     assert all(abs(b - a) <= 25 for a, b in zip([last, *targets], targets, strict=False))
-    assert targets[-1] == round(-r.s.max_angle(v1) * angle.DEG_TO_CAN)
+    assert targets[-1] == limit(v1)
     # (the change is more than one step's worth: the case the panda refused)
     assert abs(r.s.max_angle(v1) - r.s.max_angle(v0)) > 2.5
 
@@ -1057,7 +1196,7 @@ class TestAuthClip23:
       c = angle.next_counter(c)
       _feed(fb, [(angle.FB_SLOW_ADDR, slow(c, pages[i % 4], at_limit=True)), (angle.FB_FAST_ADDR, fast(c))])
     assert fb.at_limit
-    # the EPS sends 0x6B2 then 0x6B3 on a tick: a new run counts from its own first 0x6B3
+    # the EPS sends 0x219 then 0x6B3 on a tick: a new run counts from its own first 0x6B3
     _feed(fb, [(angle.FB_FAST_ADDR, fast(0)), (angle.FB_SLOW_ADDR, slow(0, at_limit=True))])
     assert not fb.at_limit and fb.at_limit_frames == 1
 
@@ -1089,27 +1228,26 @@ OLD_CAL_IDS = (0xF272, 0x7D80, 0xDAA2, 0x1598, 0x6073, 0x7228, 0xEF73, 0x4DA6, 0
 class TestRevision24:
   """Spec revision 2.4 on: reasons 12 CALL_GAP and 13 STATE_FAULT, and the one (BUILD, CAL_ID) pair DRIVE is allowed with."""
 
-  def test_the_one_pair(self):
-    # every car runs the current firmware (owner, 2026-12-11; the v4 bridge removed 2026-12-16): v5.2, and v5.1 while cars
-    # move to it (same wire and block), with cal_target_r9c on layout 5, nothing else
-    assert angle.FIRMWARES == {(0x13, 0xFA90): "cal_target_r9c", (0x14, 0xFA90): "cal_target_r9c"}
-    assert (angle.BUILD_ID, angle.BUILDS, angle.CAL_ID, angle.LAYOUT_VERSION) == (0x14, (0x13, 0x14), 0xFA90, 5)
-    assert not hasattr(angle, "BUILD_V4") and not hasattr(angle, "LAYOUT_BUILDS") and not hasattr(angle, "PLAN_LEAD_S")
+  def test_the_listed_pairs(self):
+    # V6 only (owner, 2026-12-27), with each of its two images for a car, on layout 5, nothing else. The newest first
+    assert angle.FIRMWARES == {(0x16, 0x3FB6): "v6_R-S1-ALL", (0x16, 0x1A15): "v6_R-S1"}
+    assert (angle.BUILD_ID, angle.V6_BUILD, angle.BUILDS, angle.CAL_ID, angle.LAYOUT_VERSION) == (0x16, 0x16, (0x16,), 0x3FB6, 5)
+    assert angle.CAL_IDS_V6 == (0x3FB6, 0x1A15) and angle.V6_IMAGES == ("R-S1-ALL", "R-S1")
+    assert set(angle.V6_CLAMP) == set(angle.FIRMWARES)
 
   def test_pair_matches_the_panda(self):
-    # mazda_angle.h's pairs are the same, one named constant each
+    # mazda_angle.h's pairs are the same
     import re
     with open(os.path.join(os.path.dirname(angle.__file__), "../../safety/modes/mazda_angle.h")) as f:
       src = f.read()
-    assert {n: int(v, 16) for n, v in re.findall(r"#define (MAZDA_ANGLE_CAL_ID\w*)\s+0x([0-9A-F]{4})U", src)} == \
-      {"MAZDA_ANGLE_CAL_ID": angle.CAL_ID}
-    assert {n: int(v, 16) for n, v in re.findall(r"#define (MAZDA_ANGLE_BUILD\w*)\s+0x([0-9A-F]{2})U", src)} == \
-      {"MAZDA_ANGLE_BUILD": angle.BUILD_ID, "MAZDA_ANGLE_BUILD_PREV": angle.BUILDS[0]}
+    listed = re.search(r"#define MAZDA_ANGLE_CAL_IDS\s+\{([^}]*)\}", src).group(1)
+    assert tuple(int(v, 16) for v in re.findall(r"0x([0-9A-F]{4})U", listed)) == angle.CAL_IDS_V6
+    assert {n: int(v, 16) for n, v in re.findall(r"#define (MAZDA_ANGLE_BUILD\w*)\s+0x([0-9A-F]{2})U", src)} == {"MAZDA_ANGLE_BUILD": angle.V6_BUILD}
 
   def test_v4_is_refused_on_its_layout(self):
     # v4 (0x11) on its layout 4 with its own block: the bridge is gone, so a v4 EPS is named older (flash it), for good.
     # Neither the current build on layout 4 nor v4 on layout 5 steers either
-    for build, layout, cal_id in ((0x11, 4, V4_CAL_ID), (0x11, 5, V4_CAL_ID), (0x13, 4, angle.CAL_ID)):
+    for build, layout, cal_id in ((0x11, 4, V4_CAL_ID), (0x11, 5, V4_CAL_ID), (angle.BUILD_ID, 4, angle.CAL_ID)):
       fb = AngleFeedback()
       _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, build=build, layout=layout, payload=[build, *cal_id.to_bytes(2, "big")])),
                  (angle.FB_FAST_ADDR, fast(0))])
@@ -1119,8 +1257,8 @@ class TestRevision24:
       if build == 0x11:
         assert fb.cause == angle.Cause.BUILD_OLD
 
-  @pytest.mark.parametrize("build", [0x06, 0x0A, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x15, 0xFF])
-  @pytest.mark.parametrize("cal_id", [angle.CAL_ID, V4_CAL_ID, 0xF272, 0x1598])
+  @pytest.mark.parametrize("build", [0x06, 0x0A, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17, 0xFF])
+  @pytest.mark.parametrize("cal_id", [*angle.CAL_IDS_V6, 0x6ADB, 0xFA90, V4_CAL_ID, 0xF272, 0x1598])
   def test_other_builds_refuse_drive(self, build, cal_id):
     # any other build, with any calibration: refused for good, named older or newer than this side (the alert says which
     # to update), no firmware and no delay
@@ -1131,14 +1269,47 @@ class TestRevision24:
     assert fb.permanent_fault and fb.firmware is None and not fb.ready and fb.steer_actuator_delay is None
     assert fb.cause == (angle.Cause.BUILD_OLD if build < angle.BUILD_ID else angle.Cause.BUILD_NEW)
 
-  @pytest.mark.parametrize("build", [0x13, 0x14])
-  def test_v51_and_v52_both_steer(self, build):
-    # v5.1 and v5.2 with cal_target_r9c: ready, the same delay, the firmware named by its own build
-    fb = _ready_fb(build=build)
-    assert fb.ready and not fb.permanent_fault and fb.firmware == (build, angle.CAL_ID)
-    assert fb.steer_actuator_delay == angle.STEER_ACTUATOR_DELAY
+  @pytest.mark.parametrize("build,cal_id", [(0x14, 0x205E), (0x15, 0xAB6A), (0x16, 0xAB6A), (0x17, 0xA730), (0x18, 0x7B8B), (0x19, 0x0DB3)])
+  def test_another_firmware_on_our_build_numbers_is_refused(self, build, cal_id):
+    # a public firmware that reuses our build numbers with its own CAL_IDs: never steered, never named as one of ours
+    fb = AngleFeedback()
+    for c in range(6):
+      _feed(fb, [(angle.FB_SLOW_ADDR, slow(c, build=build, payload=[build, *cal_id.to_bytes(2, "big")])),
+                 (angle.FB_FAST_ADDR, fast(c))])
+    assert fb.permanent_fault and not fb.ready and fb.firmware is None and fb.steer_actuator_delay is None
+    assert fb.cause == (angle.Cause.CAL_UNKNOWN if build == 0x16 else angle.Cause.BUILD_OLD if build < 0x16 else angle.Cause.BUILD_NEW)
 
-  @pytest.mark.parametrize("cal_id", [*OLD_CAL_IDS, angle.CAL_ID ^ 1, angle.CAL_ID ^ 0x8000, 0x0000, 0xFFFF])
+  @pytest.mark.parametrize("cal_id", angle.CAL_IDS_V6)
+  def test_both_images_steer(self, cal_id):
+    # ready, the same delay, the firmware named by its own CAL_ID, and DRIVE after the hold
+    fb = _ready_fb(cal_id=cal_id)
+    assert fb.ready and not fb.permanent_fault and fb.firmware == (angle.V6_BUILD, cal_id) and fb.cause == angle.Cause.NONE
+    assert fb.steer_actuator_delay == angle.STEER_ACTUATOR_DELAY
+    r = Run()
+    r.fb = fb
+    assert [r.step()[0] for _ in range(angle.STANDBY_HOLD_FRAMES + 1)][-1] == angle.MODE_DRIVE
+
+  @pytest.mark.parametrize("late", [False, True])
+  @pytest.mark.parametrize("build", list(OLD_CAL_OF))
+  def test_an_older_release_is_refused_by_name(self, build, late):
+    """v5.1, v5.2 and v5.3 as they are on cars, with their own fast frame: BUILD_OLD from the first IDENT page on, for good, and
+    never DRIVE, also where the run was joined late and other pages came first."""
+    a = 0x6B2 if build == 0x13 else 0x219
+    fb, sender = AngleFeedback(), AngleSender()
+    modes = []
+    for i in range(300):
+      c = 1 + i % 15 if i or late else 0
+      page = Page.IDENT if i % 8 == 7 or not c else Page.SPEED if i % 8 == 6 else Page.TRIM if i % 8 == 3 and build > 0x13 else Page.LAW
+      payload = speed_payload(72.) if page == Page.SPEED else None
+      _feed(fb, [(angle.FB_SLOW_ADDR, slow(c, page, build=build, payload=payload)), (a, fast(c, addr=a))], speed=72.)
+      modes.append(sender.update(True, 20., 0., 20., fb, False)[0])
+      if i >= 7:
+        assert fb.cause == angle.Cause.BUILD_OLD and fb.permanent_fault and fb.bad_build == build
+    assert set(modes) == {angle.MODE_STANDBY} and fb.firmware is None and fb.build is None
+    assert fb.v53_flags == 0 and fb.assist_set is None and not fb.steering_over       # its bits are never read as V6's
+
+  @pytest.mark.parametrize("cal_id", [*OLD_CAL_IDS, angle.CAL_ID ^ 1, angle.CAL_ID ^ 0x8000, 0x0000, 0xFFFF, 0x6ADB, 0xFA90, 0x6222, 0xFA78, 0x16A2, 0x00C9,
+                                      0x6000, 0x6111, 0x6333])   # listed while V6's S0 images and R-S2 were
   def test_other_cal_ids_refuse_drive(self, cal_id):
     # the listed build with any other calibration, mid-run or at the run's start: refused for good, sticky
     fb = _ready_fb()
@@ -1206,7 +1377,9 @@ class TestRevision24:
     modes = [r.step(reason=Reason.NO_REQUEST)[0] for _ in range(angle.STANDBY_HOLD_FRAMES + 1)]
     assert modes[-1] == angle.MODE_DRIVE and modes.index(angle.MODE_DRIVE) >= angle.STANDBY_HOLD_FRAMES
 
-  def test_slew_fault_is_a_latched_eps_fault(self):
+  def test_slew_fault_is_a_latched_eps_fault(self, monkeypatch):
+    # with the rule that makes it final off (angle.V6_SLEW_IS_FINAL, on: test_mazda_angle_law_suspect.py)
+    monkeypatch.setattr(angle, "V6_SLEW_IS_FINAL", False)
     # revision 2.6.4: reason 14 SLEW (the EPS's slew monitor refused a value and wrote 0) comes as the other latched
     # faults do, FAULT 1 and ARMED 0 on the ordinary counter: STANDBY at once, an EPS fault, not a permanent one; once
     # the EPS clears it on a good STANDBY, DRIVE again through the usual hold
@@ -1317,7 +1490,7 @@ class TestFirmwareDelay:
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(3)), (angle.FB_FAST_ADDR, fast(3, Reason.CAL_INVALID))])
     assert fb.permanent_fault and fb.steer_actuator_delay is None
     fb = AngleFeedback()
-    _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, build=0x15)), (angle.FB_FAST_ADDR, fast(0))])
+    _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, build=0x17)), (angle.FB_FAST_ADDR, fast(0))])
     assert fb.steer_actuator_delay is None and fb.firmware is None
 
   def test_logged_once_per_firmware(self, monkeypatch):
@@ -1329,7 +1502,7 @@ class TestFirmwareDelay:
       _feed(fb, [(angle.FB_SLOW_ADDR, slow(c)), (angle.FB_FAST_ADDR, fast(c))])
     ev = [x for x in logs if isinstance(x, dict) and x.get("event") == "mazdaAngleEpsFirmware"]
     # one IDENT page after another with the same pair: logged once
-    assert [(x["build"], x["cal_id"], x["cal"]) for x in ev] == [(0x14, 0xFA90, "cal_target_r9c")]
+    assert [(x["build"], x["cal_id"], x["cal"]) for x in ev] == [(0x16, angle.CAL_IDS_V6[0], "v6_" + angle.V6_IMAGES[0])]
     assert ev[0]["steer_actuator_delay"] == pytest.approx(0.18)
 
 
@@ -1339,7 +1512,7 @@ class TestThinFeedback:
 
   def test_ready_with_no_reference_check(self):
     fb = AngleFeedback()
-    _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, build=angle.BUILD_ID)), (angle.FB_FAST_ADDR, fast(0))])
+    _feed(fb, [(angle.FB_SLOW_ADDR, slow(0)), (angle.FB_FAST_ADDR, fast(0))])
     for c in (1, 2, 3, 4, 5, 6, 7, 8):
       _feed(fb, [(angle.FB_FAST_ADDR, fast(c))])
     assert fb.ready and fb.cause == angle.Cause.NONE
@@ -1347,7 +1520,7 @@ class TestThinFeedback:
 
   @pytest.mark.parametrize("reason", [Reason.TRACK_FAULT, Reason.JUMP, Reason.SLEW])
   def test_a_latched_fault_holds(self, reason):
-    fb = _ready_fb(build=angle.BUILD_ID)
+    fb = _ready_fb()
     _feed(fb, [(angle.FB_FAST_ADDR, fast(3, reason, fault=True, armed=False))])
     assert fb.monitor_blocked and fb.monitor_cause == angle.Cause.EPS_FAULT and not fb.steerable and not fb.permanent_fault
     # the EPS took STANDBY and re-armed: DRIVE waits out EPS_FAULT_HOLD_S, then it is available
@@ -1362,7 +1535,7 @@ class TestThinFeedback:
 
   def test_reason_15_alone_is_the_latched_fault(self):
     # TRACK_FAULT is latched by contract; a frame carrying reason 15 without the FAULT bit is held all the same
-    fb = _ready_fb(build=angle.BUILD_ID)
+    fb = _ready_fb()
     _feed(fb, [(angle.FB_FAST_ADDR, fast(3, Reason.TRACK_FAULT, armed=True))])
     assert fb.fault_ns is not None and fb.monitor_cause == angle.Cause.EPS_FAULT and not fb.steerable
 
@@ -1376,7 +1549,7 @@ class TestThinFeedback:
     # the build's second TRACK_FAULT of a power cycle: FAULT, ARMED 0 and REASON 15 stay through the STANDBY that follows.
     # TRACK_FAULT_STANDBY_S of it on fresh frames while the stream is expected (STANDBY reaching the EPS): steerFaultPermanent,
     # never ready again, not even after a new run. With the stream not expected the STANDBY never reached it: nothing
-    r = Run(build=angle.BUILD_ID)
+    r = Run()
     r.fb.set_stream_expected(expected)
     n = round(angle.TRACK_FAULT_STANDBY_S / 0.01)
     for k in range(n + 2):
@@ -1392,7 +1565,7 @@ class TestThinFeedback:
   def test_a_first_track_fault_cleared_by_standby_is_not_permanent(self):
     # the first trip: REASON 15 until the STANDBY is taken, a few frames, then NO_REQUEST and ARMED; just short of
     # TRACK_FAULT_STANDBY_S is still not permanent, and a later trip starts the count over
-    r = Run(build=angle.BUILD_ID)
+    r = Run()
     r.fb.set_stream_expected(True)
     n = round(angle.TRACK_FAULT_STANDBY_S / 0.01)
     for _ in range(2):
@@ -1404,7 +1577,7 @@ class TestThinFeedback:
   def test_a_lost_speed_page_is_a_timeout_after_ten_periods(self):
     # the last SPEED page stands (DRIVE goes on) until SPEED_PAGE_TIMEOUT_S, then the message timeout: no window in which
     # DRIVE is refused with nothing shown. Bounded: a timeout that never comes fails here, it does not hang
-    fb = _ready_fb(build=angle.BUILD_ID)
+    fb = _ready_fb()
     fb.set_stream_expected(True)
     fb._test_no_speed = True
     t0 = fb.speed_ns
@@ -1421,9 +1594,9 @@ class TestThinFeedback:
     assert not fb.steerable
 
   def test_a_timeout_counts_only_while_the_stream_is_expected(self):
-    # a closing frame lost at a stop (the last 0x6B2 ARMED, the stock gate closed): no fault however long; once the gate
+    # a closing frame lost at a stop (the last 0x219 ARMED, the stock gate closed): no fault however long; once the gate
     # opens again with openpilot's frames reaching the EPS, the stream gets FB_HOST_MAX_AGE_S from then (1.0 s, literal)
-    fb = _ready_fb(build=angle.BUILD_ID)
+    fb = _ready_fb()
     fb.set_stream_expected(False)
     for _ in range(3000):
       _feed(fb, [])
@@ -1444,7 +1617,7 @@ class TestThinFeedback:
   def test_a_closing_frame_ends_the_stream_while_expected(self):
     # a call gap or a stock period while openpilot owns the EPS and the gate is open: the run's closing frame (ARMED 0),
     # then silence until the next run. Not a timeout, however long
-    fb = _ready_fb(build=angle.BUILD_ID)
+    fb = _ready_fb()
     fb.set_stream_expected(True)
     _feed(fb, [(angle.FB_FAST_ADDR, fast(3, Reason.STOCK_INHIBIT, armed=False))])
     for _ in range(300):
@@ -1454,7 +1627,7 @@ class TestThinFeedback:
   @pytest.mark.parametrize("reason", [Reason.ANGLE_INVALID, Reason.STEERING, Reason.AUTHORITY_ZERO])
   def test_engage_only_on_no_request(self, reason):
     # STANDBY held, then a frame with any reason but NO_REQUEST (the EPS ready, ARMED and REF_LATCHED): no DRIVE on it
-    r = Run(build=angle.BUILD_ID)
+    r = Run()
     for _ in range(angle.STANDBY_HOLD_FRAMES):
       assert r.step(desired=2.)[0] == angle.MODE_STANDBY
     assert r.fb.ready and r.step(desired=2., reason=reason)[0] == angle.MODE_STANDBY
@@ -1464,18 +1637,18 @@ class TestThinFeedback:
     assert mode == angle.MODE_DRIVE
 
   def test_the_accept_fault_holds_until_a_new_run(self):
-    fb = _ready_fb(build=angle.BUILD_ID)
+    fb = _ready_fb()
     fb.accept_used = fb.accept_latched = True
     c = 3
     for _ in range(300):   # 3 s: no hold that runs out
       _feed(fb, [(angle.FB_FAST_ADDR, fast(c))])
       c = angle.next_counter(c)
       assert fb.monitor_cause == angle.Cause.NOT_RUNNING and not fb.steerable
-    _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, build=angle.BUILD_ID)), (angle.FB_FAST_ADDR, fast(0))])
+    _feed(fb, [(angle.FB_SLOW_ADDR, slow(0)), (angle.FB_FAST_ADDR, fast(0))])
     assert not fb.accept_latched and not fb.accept_used and fb.monitor_cause is None
 
   def test_reason_7_is_not_a_fault(self):
-    fb = _ready_fb(build=angle.BUILD_ID)
+    fb = _ready_fb()
     _feed(fb, [(angle.FB_FAST_ADDR, fast(3, Reason.AUTHORITY_ZERO))])
     assert fb.steerable and not fb.monitor_blocked and fb.fault_ns is None
 
@@ -1522,96 +1695,56 @@ class TestHandsOn:
 
 
 class TestFastFrameId:
-  """Revision 3.2: v5.2 (0x14) sends the fast frame on 0x219, v5.1 (0x13) on 0x6B2. Each build's frames count only on its
-  own ID once an IDENT page names the build; one sequence at a time."""
+  """The fast frame is on 0x219 only (revision 3.2 moved it there from 0x6B2)."""
 
   def test_ids(self):
-    assert (angle.FB_FAST_ADDR, angle.FB_FAST_ADDR_PREV, angle.FB_SLOW_ADDR) == (0x219, 0x6B2, 0x6B3)
-    assert angle.FB_FAST_ADDRS == {0x13: 0x6B2, 0x14: 0x219} and set(angle.FB_FAST_ADDRS) == set(angle.BUILDS)
-    assert angle.FB_ADDRS == (0x219, 0x6B2, 0x6B3)
+    assert (angle.FB_FAST_ADDR, angle.FB_SLOW_ADDR) == (0x219, 0x6B3) and angle.FB_ADDRS == (0x219, 0x6B3)
     # the checksum covers the ID: a frame built for one ID never checks on the other
     for c in range(16):
       for a, b in ((0x219, 0x6B2), (0x6B2, 0x219)):
         d = fast(c, addr=a)
         assert angle.fb_checksum(a, d) == d[7] != angle.fb_checksum(b, d)
 
-  @pytest.mark.parametrize("build,wrong", [(0x14, 0x6B2), (0x13, 0x219)])
-  def test_wrong_id_for_the_build_never_ready(self, build, wrong):
-    # a whole run on the other build's ID, IDENT first or not: never ready
-    for ident_first in (True, False):
-      fb = AngleFeedback()
-      frames = [(angle.FB_SLOW_ADDR, slow(0, build=build)), (wrong, fast(0, addr=wrong))]
-      _feed(fb, frames if ident_first else frames[::-1])
-      for c in (1, 2, 3, 4, 5):
-        _feed(fb, [(wrong, fast(c, addr=wrong))])
-      assert not fb.ready and not fb.fresh, (build, ident_first)
-
-  def test_other_id_ignored_once_the_build_is_known(self):
-    # v5.2 ready on 0x219: a continuous 0x6B2 stream (with its own valid checksums, flags bad) changes nothing
-    fb = _ready_fb(build=0x14)
-    assert fb.ready
-    for c in (3, 4, 5):
-      _feed(fb, [(0x6B2, fast(c + 5, armed=False, fault=True, addr=0x6B2)), (0x219, fast(c, addr=0x219))])
-      assert fb.ready and not fb.permanent_fault
-    # and on v5.1, 0x219 frames change nothing either
-    fb = _ready_fb(build=0x13)
-    for c in (3, 4, 5):
-      _feed(fb, [(0x219, fast(0, addr=0x219)), (0x6B2, fast(c, addr=0x6B2))])
-      assert fb.ready
-
-  def test_ident_restarts_a_sequence_on_the_wrong_id(self):
-    # frames on 0x6B2 before any IDENT build a sequence; an IDENT page naming v5.2 drops it: two continuous 0x219 needed
+  @pytest.mark.parametrize("ident_first", [False, True])
+  def test_a_run_on_the_old_id_is_never_ready(self, ident_first):
     fb = AngleFeedback()
-    for c in (0, 1, 2):
+    frames = [(angle.FB_SLOW_ADDR, slow(0)), (0x6B2, fast(0, addr=0x6B2))]
+    _feed(fb, frames if ident_first else frames[::-1])
+    for c in (1, 2, 3, 4, 5):
       _feed(fb, [(0x6B2, fast(c, addr=0x6B2))])
-    assert fb.in_sequence
-    _feed(fb, [(angle.FB_SLOW_ADDR, slow(0, build=0x14))])
-    assert not fb.in_sequence and not fb.ready
-    _feed(fb, [(0x219, fast(3, addr=0x219))])
-    assert not fb.in_sequence
-    _feed(fb, [(0x219, fast(4, addr=0x219))])
-    _feed(fb, [(0x219, fast(5, addr=0x219))])
-    assert fb.in_sequence and fb.ready
+    assert not fb.ready and not fb.fresh and not fb.seen
 
-  def test_switching_id_before_ident_starts_over(self):
-    fb = AngleFeedback()
-    _feed(fb, [(0x219, fast(0, addr=0x219)), (0x219, fast(1, addr=0x219))])
-    assert fb.in_sequence
-    _feed(fb, [(0x6B2, fast(2, addr=0x6B2))])   # the next counter, but on the other ID: the first frame of a new sequence
-    assert not fb.in_sequence
+  def test_the_old_id_changes_nothing(self):
+    # ready on 0x219: a continuous 0x6B2 stream (with its own valid checksums, flags bad) counts for nothing
+    fb = _ready_fb()
+    for c in (3, 4, 5):
+      _feed(fb, [(0x6B2, fast(c + 5, armed=False, fault=True, addr=0x6B2)), (0x219, fast(c))])
+      assert fb.ready and not fb.permanent_fault
 
-  def test_v52_first_run_order(self):
+  def test_first_run_order(self):
     # the order on the wire at a run's start: 0x219 counter 0 before its 0x6B3 IDENT (0x219 outranks 0x6B3): ready on
-    # counter 1, 24 ms in, as v5.1 was (0x6B2 also went before 0x6B3)
-    for build in (0x13, 0x14):
-      a = angle.FB_FAST_ADDRS[build]
-      fb = AngleFeedback()
-      _feed(fb, [(a, fast(0, addr=a)), (angle.FB_SLOW_ADDR, slow(0, build=build))])
-      _feed(fb, [(a, fast(0, addr=a)), (angle.FB_SLOW_ADDR, slow(0, build=build))])
-      _feed(fb, [(a, fast(1, addr=a))])
-      assert fb.ready, hex(build)
+    # counter 1, 24 ms in
+    fb = AngleFeedback()
+    for _ in range(2):
+      _feed(fb, [(angle.FB_FAST_ADDR, fast(0)), (angle.FB_SLOW_ADDR, slow(0))])
+    _feed(fb, [(angle.FB_FAST_ADDR, fast(1))])
+    assert fb.ready
 
 
 def trim_payload(counts=0, learn=False):
-  """Page TRIM's bytes 4-6 (0x14): TRIM (s16, 1/4096 deg, 0x082 sign), LEARN in byte 6 bit 0."""
+  """Page TRIM's bytes 4-6: TRIM (s16, 1/4096 deg, 0x082 sign), LEARN in byte 6 bit 0."""
   return [*(counts & 0xFFFF).to_bytes(2, "big"), int(learn)]
 
 
 class TestTrimPage:
-  """V5.2 (0x14) THETA trim: page TRIM in the second LOOP slot. 0x13 keeps its cadence, page 4 a protocol error there."""
+  """The THETA trim: page TRIM."""
 
-  def test_cadence_per_build(self):
-    assert angle.PAGE_CYCLES[0x13] == (Page.LOOP, Page.MOTOR, Page.LAW, Page.LOOP, Page.MOTOR, Page.LAW, Page.SPEED, Page.IDENT)
-    assert angle.PAGE_CYCLES[0x14] == (Page.LOOP, Page.MOTOR, Page.LAW, Page.TRIM, Page.MOTOR, Page.LAW, Page.SPEED, Page.IDENT)
-    assert set(angle.PAGE_CYCLES) == set(angle.BUILDS) and angle.PAGE_CYCLE == angle.PAGE_CYCLES[angle.BUILD_ID]
-    assert Page.TRIM == 4 and Page.TRIM not in angle.PAGE_CYCLES[0x13]
+  def test_cadence(self):
+    assert angle.PAGE_CYCLE == (Page.LOOP, Page.MOTOR, Page.LAW, Page.TRIM, Page.MOTOR, Page.LAW, Page.SPEED, Page.IDENT) and Page.TRIM == 4
     for page in (Page.LOOP, Page.SPEED, Page.IDENT, Page.TRIM):
-      assert angle.page_period_s(page, 0x14) == pytest.approx(0.096), page
+      assert angle.page_period_s(page) == pytest.approx(0.096), page
     for page in (Page.MOTOR, Page.LAW):
-      assert angle.page_period_s(page, 0x14) == pytest.approx(0.048), page
-      assert angle.page_period_s(page, 0x13) == pytest.approx(0.048), page
-    assert angle.page_period_s(Page.LOOP, 0x13) == pytest.approx(0.048)
-    assert angle.page_period_s(Page.SPEED, 0x13) == pytest.approx(0.096)
+      assert angle.page_period_s(page) == pytest.approx(0.048), page
 
   @pytest.mark.parametrize("counts,deg", [(0, 0.), (1, 1 / 4096), (-1, -1 / 4096), (2048, 0.5), (-1229, -1229 / 4096),
                                           (4096, 1.), (-4096, -1.)])
@@ -1625,8 +1758,8 @@ class TestTrimPage:
     assert not angle.decode_slow(slow(3, Page.TRIM, payload=[0, 0, 0xFE]))["trim_learn"]
     assert angle.decode_slow(slow(3, Page.TRIM, payload=[0, 0, 0x01]))["trim_learn"]
 
-  def test_accepted_on_0x14_and_kept_for_logs(self):
-    fb = _ready_fb(build=0x14)
+  def test_kept_for_logs(self):
+    fb = _ready_fb()
     assert fb.trim_deg is None and not fb.trim_learn
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(3, Page.TRIM, payload=trim_payload(-2048, learn=True))), (angle.FB_FAST_ADDR, fast(3))])
     assert fb.ready and not fb.permanent_fault and fb.cause == angle.Cause.NONE
@@ -1635,36 +1768,27 @@ class TestTrimPage:
     assert fb.trim_deg == 1. and not fb.trim_learn
 
   def test_learn_goes_stale_and_does_not_outlive_the_run(self):
-    fb = _ready_fb(build=0x14)
+    fb = _ready_fb()
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(3, Page.TRIM, payload=trim_payload(100, learn=True))), (angle.FB_FAST_ADDR, fast(3))])
     assert fb.trim_learn
     _feed(fb, [], dt=angle.TRIM_LEARN_AGE_S + 0.01)   # telemetry stopped
     assert not fb.trim_learn and fb.trim_deg == 100 / 4096
     # a new run: LEARN waits for its own TRIM page; the learned trim stays (the EPS's, not the run's)
-    fb = _ready_fb(build=0x14)
+    fb = _ready_fb()
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(3, Page.TRIM, payload=trim_payload(100, learn=True))), (angle.FB_FAST_ADDR, fast(3))])
     _feed(fb, [(angle.FB_SLOW_ADDR, slow(0)), (angle.FB_FAST_ADDR, fast(0))])
     assert not fb.trim_learn and fb.trim_deg == 100 / 4096
 
-  def test_page_4_from_0x13_is_still_a_protocol_error(self):
-    fb = _ready_fb(build=0x13)
-    assert fb.ready
-    a = angle.FB_FAST_ADDRS[0x13]
-    _feed(fb, [(angle.FB_SLOW_ADDR, slow(3, Page.TRIM, payload=trim_payload(100, learn=True))), (a, fast(3, addr=a))])
-    assert fb.protocol_bad and fb.permanent_fault and not fb.ready and fb.cause == angle.Cause.PROTOCOL
-    assert fb.trim_deg is None
-
-  def test_cadence_follows_the_build_the_ident_page_named(self):
-    # each build's own cycle, run after run, never trips; the other build's TRIM slot does on 0x13
-    for build in angle.BUILDS:
-      a = angle.FB_FAST_ADDRS[build]
-      fb = _ready_fb(build=build)
-      fb._test_no_speed = True
-      c = 2
-      for i in range(3 * len(angle.PAGE_CYCLES[build])):
-        c = angle.next_counter(c)
-        page = angle.PAGE_CYCLES[build][i % 8]
-        payload = speed_payload(0.) if page == Page.SPEED else trim_payload(5) if page == Page.TRIM else None
-        _feed(fb, [(angle.FB_SLOW_ADDR, slow(c, page, build=build, payload=payload)), (a, fast(c, addr=a))])
-        assert fb.ready and not fb.protocol_bad, (hex(build), i, page)
-      assert (fb.trim_deg is not None) == (build == 0x14)
+  def test_the_cadence_never_trips(self):
+    # the EPS's own cycle, run after run, with LIMIT in two of eight TRIM slots
+    fb = _ready_fb()
+    fb._test_no_speed = True
+    c = 2
+    for i in range(8 * len(angle.PAGE_CYCLE)):
+      c = angle.next_counter(c)
+      page = angle.PAGE_CYCLE[i % 8]
+      page = Page.LIMIT if page == Page.TRIM and i // 8 in (3, 5) else page
+      payload = speed_payload(0.) if page == Page.SPEED else trim_payload(5) if page == Page.TRIM else None
+      _feed(fb, [(angle.FB_SLOW_ADDR, slow(c, page, payload=payload)), (angle.FB_FAST_ADDR, fast(c))])
+      assert fb.ready and not fb.permanent_fault, (i, page)
+    assert fb.trim_deg == 5 / 4096 and fb.limit_pages == 2

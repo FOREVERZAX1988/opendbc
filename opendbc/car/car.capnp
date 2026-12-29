@@ -301,6 +301,40 @@ struct CarState {
   tbtRightRearBlocked @90 :Bool = true; # OEM right BSD warning or invalid/stale BSD; no corner-distance veto; manual admission unchanged
   steeringTouch @91 :SteeringTouch;
 
+  # Stock-navigation curve/junction/turn horizon (cp L6, same signal semantics;
+  # ordinals continue this fork's own numbering: cp carries the same names at
+  # @120-@141 but this branch diverged at @67, so reusing cp ordinals would
+  # break our own log compatibility. Field order and meanings match cp 1:1).
+  vehicleNaviCurveDistance @92 :Float32; # distance to controlling stock-navi 0x094/0x4BA/0x4B7/0x098/0x4B0 curvature spot, m
+  vehicleNaviCurveSpeed @93 :Float32; # 100% reference speed from radius-decoded curvature, kph
+  vehicleNaviCurveCurvature @94 :Float32; # decoded signed curvature (+left / -right), 1/m
+  vehicleNaviCurveRouteActive @95 :Bool; # 0x099/0x4B9/0x4B5 CalculatedRoute == 1
+  vehicleNaviCurveRouteState @96 :UInt8; # 0 MPP, 1 calculated route, 2 recalculating, 3 invalid
+  vehicleNaviCurveTargetSpeed @97 :Float32; # factor-adjusted apex target speed, kph
+  vehicleNaviCurveIsRamp @98 :Bool; # true when controlling spot comes from 0x098/0x4B0 branch ramp profile
+  vehicleNaviCurveRoadAllowed @99 :Bool; # true when fresh 0x364/0x4A3 LinkClass is 1 (freeway) or 2 (IC/JC ramp)
+  vehicleNaviJunctionType @100 :UInt8; # 0 none, 1 diverge/exit fork, 2 merge/on-ramp
+  vehicleNaviJunctionSide @101 :UInt8; # 0 unknown, 1 left, 2 right
+  vehicleNaviJunctionDistance @102 :Float32; # meters to upcoming junction/taper (0 while inside active taper)
+  vehicleNaviJunctionLane @103 :UInt8; # 1-indexed lane number from 0x094/0x4B7 ptype=16 v1>>1 (0 unknown)
+  vehicleNaviFrwInfo @104 :UInt8; # fresh 0x364/0x4A3 Frwinfo (0 none, 1..4 fork within ~500 m)
+  vehicleNaviTurnInfo @105 :Int8; # stock guidance: -1 inactive, 1..8 Carrot xTurnInfo, 9 straight, 10 roundabout guidance
+  vehicleNaviTurnDistance @106 :Float32; # dead-reckoned stock turn distance, m; ADASIS may hold through -35m
+  vehicleNaviTurnNextDistance @107 :Float32; # distance to 2nd upcoming stock-navi 0x2A3 turn point, m
+  vehicleNaviTurnDisplayType @108 :UInt8; # raw 0x2A3 TBT_DISPLAY_TYPE byte 8 (0 when inactive)
+  vehicleNaviControlledAccessRoad @109 :Bool;
+  vehicleNaviCurrentLane @110 :UInt8; # EV4 camera estimate, counted from the left; 0 unknown
+  vehicleNaviLaneCount @111 :UInt8; # estimated number of lanes; 0 unknown
+  vehicleNaviExitPoints @112 :List(VehicleNaviExitPoint); # raw stock-navi exit stubs (branch points) and exit tapers ahead
+  vehicleNaviTurnSource @113 :UInt8; # 0 unavailable/older producer, 1 explicit TBT, 2 ADASIS receiver (including inactive)
+
+  struct VehicleNaviExitPoint {
+    source @0 :UInt8; # 1 stub (0x09A/0x4B5 branch point), 2 taper (0x094 ptype 16 lane zone start)
+    side @1 :UInt8; # stubs: 0 unknown, 1 left, 2 right; tapers: 0
+    distance @2 :Float32; # meters from the car (negative once passed)
+    length @3 :Float32; # taper length, m (0 for stubs)
+  }
+
   struct SteeringTouch {
     available @0 :Bool;
     valid @1 :Bool;

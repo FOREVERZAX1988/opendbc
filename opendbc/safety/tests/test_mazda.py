@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import random
 import re
 import unittest
 
@@ -1247,6 +1248,26 @@ class TestMazdaRadarRaceSafety(TestMazdaEpsSafety, common.LongitudinalAccelSafet
     self.assertEqual(list(plain.read_us), list(slot.read_us))
     self.assertEqual(list(plain.keep_addrs), list(slot.keep_addrs))
 
+  def test_few_holds_is_the_same_race(self):
+    plain = self.safety.safety_race_slot()
+    self.assertEqual(0, plain.hold_every)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, RACE | MazdaSafetyFlags.RACE_FEW_HOLDS)
+    slot = self.safety.safety_race_slot()
+    self.assertEqual(6, slot.hold_every)
+    fields = ("addr", "bus", "delay_us", "max_age_us", "period_us", "beacon_addr", "hold_addr", "hold_gap_us",
+              "hold_after_us", "hold_lead_us", "echo_addr", "echo_byte", "probe")
+    self.assertEqual([getattr(plain, f) for f in fields], [getattr(slot, f) for f in fields])
+    self.assertEqual(list(plain.read_us), list(slot.read_us))
+    self.assertEqual(list(plain.keep_addrs), list(slot.keep_addrs))
+    # the parked test holds nothing either way, and without the race there is no slot
+    self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, RACE | MazdaSafetyFlags.RACE_FEW_HOLDS | MazdaSafetyFlags.RACE_PROBE)
+    self.assertTrue(self.safety.safety_race_slot().probe)
+    for param in (MazdaSafetyFlags.RACE_FEW_HOLDS, MazdaSafetyFlags.LONG | MazdaSafetyFlags.RACE_FEW_HOLDS):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, param)
+      self.assertEqual(libsafety_py.ffi.NULL, self.safety.safety_race_slot())
+      self.assertFalse(self.safety.safety_a.setup.mazda_race_few_holds)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, RACE)
+
   def test_probe_needs_the_race(self):
     for param in (MazdaSafetyFlags.RACE_PROBE, MazdaSafetyFlags.EPS_HW | MazdaSafetyFlags.RACE_PROBE,
                   MazdaSafetyFlags.LONG | MazdaSafetyFlags.RACE_PROBE,
@@ -1625,6 +1646,83 @@ class TestMazdaRadarTeardownSafety(TestMazdaEpsSafety, common.LongitudinalAccelS
     self.assertFalse(self._tx(common.make_msg(0, 0x764, 8, bytes.fromhex("023e800000000000"))))
 
 
+TPMS_DIDS = (0x05, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D)  # 0x2A05-08 pressure, 0x2A0A-0D air temperature
+
+
+def tire_read(did: int, bus: int = 0, addr: int = 0x720, length: int = 8):
+  """One ReadDataByIdentifier the way the vehicle page sends it: a single ISO-TP frame with zero padding."""
+  return common.make_msg(bus, addr, length, bytes([0x03, 0x22, 0x2A, did, 0, 0, 0, 0])[:length])
+
+
+class TestMazdaTpmsSafety(common.SafetyTestBase):
+  """The vehicle page's tire reads to 0x720: one shape of frame, on the main bus, and only with the TPMS bit."""
+
+  # every TX list the mode builds: stock, radar teardown, the radar race, the angle EPS
+  MODES = (0, MazdaSafetyFlags.LONG, MazdaSafetyFlags.RADAR_RACE, RACE | MazdaSafetyFlags.RACE_FEW_HOLDS, MazdaSafetyFlags.ANGLE,
+           MazdaSafetyFlags.LONG | MazdaSafetyFlags.ANGLE, MazdaSafetyFlags.RADAR_RACE | MazdaSafetyFlags.ANGLE)
+
+  def setUp(self):
+    self.packer = CANPackerSafety("mazda_2017")
+    self.safety = libsafety_py.libsafety
+    self._init(MazdaSafetyFlags.TPMS | MazdaSafetyFlags.EPS_HW)
+
+  def _init(self, param):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.mazda, param)
+    self.safety.init_tests()
+
+  def _init_mode(self, mode):
+    self._init(MazdaSafetyFlags.TPMS | MazdaSafetyFlags.EPS_HW | mode)
+
+  def test_tire_reads_pass_with_the_bit(self):
+    # the reads need neither longitudinal nor controls
+    for mode in self.MODES:
+      with self.subTest(mode=mode):
+        self._init_mode(mode)
+        for did in TPMS_DIDS:
+          self.assertTrue(self._tx(tire_read(did)), f"{did=:#x}")
+
+  def test_every_other_did_is_refused(self):
+    others = [(0x2A, did) for did in range(0x100) if did not in TPMS_DIDS]
+    others += [(page, did) for page in range(0x100) if page != 0x2A for did in (0x05, 0x0A)]
+    for mode in self.MODES:
+      with self.subTest(mode=mode):
+        self._init_mode(mode)
+        for page, did in others:
+          self.assertFalse(self._tx(common.make_msg(0, 0x720, 8, bytes([0x03, 0x22, page, did, 0, 0, 0, 0]))), f"{page:02x}{did:02x}")
+
+  def test_any_other_byte_refuses_the_read(self):
+    """The ISO-TP length, the service and the four padding bytes, each at every other value."""
+    good = bytes([0x03, 0x22, 0x2A, 0x05, 0, 0, 0, 0])
+    for mode in self.MODES:
+      with self.subTest(mode=mode):
+        self._init_mode(mode)
+        for i in (0, 1, 4, 5, 6, 7):
+          for value in set(range(0x100)) - {good[i]}:
+            dat = good[:i] + bytes([value]) + good[i + 1:]
+            self.assertFalse(self._tx(common.make_msg(0, 0x720, 8, dat)), dat.hex())
+
+  def test_other_lengths_buses_and_addresses_are_refused(self):
+    for mode in self.MODES:
+      with self.subTest(mode=mode):
+        self._init_mode(mode)
+        for did in TPMS_DIDS:
+          for length in range(4, 8):
+            self.assertFalse(self._tx(tire_read(did, length=length)), f"{length=}")
+          for bus in (1, 2):
+            self.assertFalse(self._tx(tire_read(did, bus=bus)), f"{bus=}")
+          for addr in (*range(0x700, 0x720), *range(0x721, 0x800), 0x18DA20F1):
+            self.assertFalse(self._tx(tire_read(did, addr=addr)), f"{addr=:#x}")
+
+  def test_refused_without_the_bit(self):
+    # the retired bits and the neighbouring one select nothing here
+    for param in (0, *RETIRED_PARAMS, MazdaSafetyFlags.EPS_HW, RACE, RACE | MazdaSafetyFlags.RACE_FEW_HOLDS,
+                  MazdaSafetyFlags.LONG | MazdaSafetyFlags.EPS_HW, MazdaSafetyFlags.ANGLE | MazdaSafetyFlags.EPS_HW):
+      with self.subTest(param=param):
+        self._init(param)
+        for did in TPMS_DIDS:
+          self.assertFalse(self._tx(tire_read(did)))
+
+
 class MazdaTjaButtonBase(common.SafetyTestBase):
   """MADS on, the TJA button declared (or not) through the sunnypilot safety param."""
 
@@ -1819,6 +1917,74 @@ class TestMazdaIgnition(common.CanIgnitionSafetyTest):
 
   def _ignition_msg(self, value, counter=None, bus=0):
     return make_msg(bus, 0x9E, dat=bytes([value << 5]) + b"\x00" * 7)
+
+  OFF_FRAMES = 5
+
+  def _hook(self, value, frames=1):
+    for _ in range(frames):
+      self.safety.ignition_can_hook(self._ignition_msg(value))
+    return self.safety.get_ignition_can(), self.safety.get_ignition_can_off()
+
+  def test_key_off(self):
+    # every state but run is a key-off by its fifth frame, and stays one until the first run frame
+    for value in set(self.IGNITION_VALUES) - self.IGNITION_ON_VALUES:
+      self.safety.init_tests()
+      self.assertEqual((True, False), self._hook(self._on))
+      self.assertEqual((False, False), self._hook(value, self.OFF_FRAMES - 1), value)
+      self.assertEqual((False, True), self._hook(value), value)
+      self.assertEqual((False, True), self._hook(value, 300), value)
+      self.assertEqual((True, False), self._hook(self._on))
+
+  def test_cranking_is_not_a_key_off(self):
+    # a CX-5 whose battery fell to 7 V while cranking: two frames of state 2 between run ones
+    self.safety.init_tests()
+    for _ in range(self.OFF_FRAMES):
+      self.assertFalse(self._hook(2, 2)[1])
+      self.assertEqual((True, False), self._hook(self._on))
+
+  def test_only_its_frames_change_the_key_off(self):
+    # with 0x9E gone and the rest of the bus alive, a drive is not a key-off and a key-off stays one
+    for value in (self._on, self._off):
+      self.safety.init_tests()
+      self._hook(self._on)
+      self._hook(value, self.OFF_FRAMES)
+      for msg in (make_msg(0, 0x9D, 8), make_msg(1, 0x9E, 8), make_msg(0, 0x9E, 7), make_msg(0, 0x202, dat=b"\xff" * 8)):
+        for _ in range(self.OFF_FRAMES):
+          self.safety.ignition_can_hook(msg)
+        self.assertEqual(value == self._off, self.safety.get_ignition_can_off())
+
+  def test_off_alone_is_not_a_key_off(self):
+    # only a car seen on goes off, so another car's 0x9E that never reads run leaves the ignition line alone
+    for value in set(self.IGNITION_VALUES) - self.IGNITION_ON_VALUES:
+      self.safety.init_tests()
+      self.assertEqual((False, False), self._hook(value, 300), value)
+
+  def test_init_clears_the_key_off(self):
+    self.safety.init_tests()
+    self._hook(self._on)
+    self.assertEqual((False, True), self._hook(self._off, self.OFF_FRAMES))
+    self.safety.init_tests()
+    self.assertFalse(self.safety.get_ignition_can_off())
+    self.assertEqual((False, False), self._hook(self._off, self.OFF_FRAMES), "the run frame before it is forgotten")
+
+  def test_a_vw_hybrid_never_reports_a_key_off(self):
+    # vw_mqb Getriebe_Hybrid_01: a checksum on byte 0, which reads run now and then, and a counter on byte 1
+    self.safety.init_tests()
+    rng, seen = random.Random(0), set()
+    for i in range(5000):
+      self.safety.ignition_can_hook(make_msg(0, 0x9E, dat=bytes([rng.randrange(256), i % 16]) + b"\x00" * 6))
+      seen.add(self.safety.get_ignition_can())
+      self.assertFalse(self.safety.get_ignition_can_off(), i)
+    self.assertEqual({True, False}, seen)
+
+  def test_byte_1_tells_mazda(self):
+    # 0, or 1 while the lane keep switch is pressed
+    for byte_1, off in ((0, True), (1, True), (2, False)):
+      self.safety.init_tests()
+      self._hook(self._on)
+      for _ in range(self.OFF_FRAMES):
+        self.safety.ignition_can_hook(make_msg(0, 0x9E, dat=bytes([self._off << 5, byte_1]) + b"\x00" * 6))
+      self.assertEqual(off, self.safety.get_ignition_can_off(), byte_1)
 
 
 class TestMazdaMrccOffCleanup(MazdaTjaButtonBase):

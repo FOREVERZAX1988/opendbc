@@ -15,6 +15,8 @@ param bit and its own file, so you can review one at a time.
 | `RADAR_RACE` (8) | `modes/mazda_race.h`, panda `race*.h` | longitudinal with the stock radar left on, with its bus hold | yes, alpha |
 | `LONG` (1) | `modes/mazda_teardown.h` | longitudinal with the radar switched off over UDS | yes, alpha |
 | `ANGLE` (64) | `modes/mazda_angle.h` | angle steering on a modified EPS firmware | yes, opt-in |
+| `RACE_FEW_HOLDS` (128) | `modes/mazda_race.h`, panda `race_bus_hold.h` | with `RADAR_RACE`: the bus held only once the PCM missed a frame | not yet driven |
+| `TPMS` (256) | `modes/mazda.h` | the vehicle page's tire reads over UDS to 0x720 | yes, every Mazda |
 
 `LONG` and `RADAR_RACE` exclude each other: with both set, neither runs. `ANGLE` combines with either. Bit 16
 selected the race's bus hold, which now runs on every PCM, and bit 32 was a bench calibration mode: both are ignored. `mazda_common.h` holds what the files share.
@@ -83,6 +85,12 @@ Frames of other ECUs with IDs below 0x21B beat ours, so the hold covers a radar 
 burst (`hold_gap_us`). The read is inside the burst only on a PCM that powered up that way (q = 19); on another it sits
 elsewhere in the 20 ms cycle, on a free bus, and the hold has to be timed to it instead.
 
+On one PCM (PW67, `RACE_FEW_HOLDS`) the radar ended cruise under a hold every cycle. That PCM keeps openpilot's last
+command through a read of the radar's frame, so with the bit set the panda holds the bus only while the PCM's echo
+shows none of our last 5 frames, and at most one cycle in 6 (`hold_every`). The bit changes when the bus is held and nothing a
+frame carries. The cost is time: where the radar's frame sits on the read, a changed command can be up to 9 frames
+(0.18 s) late, which in simulation left a brake building at 5 m/s3 up to 0.6 m/s2 short. Tests: `test_few_holds_is_the_same_race`, and panda's `tests/test_race_few_holds.py`.
+
 The panda measures where it is (`race_cal.h`) on the only frames it can lose without consequence: those a stopped car's
 radar sends with its cruise off (`mazda_race_idle`, both copies), which the PCM echoes in CRZ_EVENTS and acts on none of.
 openpilot asks with a *read request*: a CRZ_INFO with its own ACC_ACTIVE clear and a deceleration that moves every
@@ -108,10 +116,11 @@ An answer moves the hold when nothing was known, when it is the read in use, whe
 it is one of the four reads a Mitsubishi PCM can have. Any other answer is reported and waits for a second stop to agree.
 A read the radar's own frame covers cannot be placed by a late frame, on either side of it. When the echo followed ours
 everywhere else and exactly one of the four reads is in that stretch, that read is the answer; with none, the stretch is
-held for as it is. A PCM whose answers move with the radar's frame checks every frame and is not held for, and stays so.
+held for as it is. Such an answer is a guess: it does not move the hold off a read that a stop of the same drive bounded,
+and the first bounded answer replaces it when nothing else agreed with it. A PCM whose answers move with the radar's frame checks every frame and is not held for, and stays so.
 These are panda rules (`race_cal.h`), tested in panda's `tests/test_race_cal.py`
 (`test_ours_is_never_pending_as_the_radars_next_frame_starts`, `test_a_read_at_the_radars_frame_is_the_slots_read_there`,
-`test_one_answer_off_the_slots_reads_moves_no_hold`). They decide when a measuring frame is sent and where the hold is;
+`test_one_answer_off_the_slots_reads_moves_no_hold`, `test_a_guess_never_moves_the_hold_off_a_read_that_was_bounded`). They decide when a measuring frame is sent and where the hold is;
 what a race frame holds is safety's, as above.
 
 Until the read is measured, or handed over from an earlier drive (request 0xad, which only places the hold), openpilot
@@ -153,11 +162,27 @@ The EPS runs our own firmware and takes angle frames on 0x243 (protocol in `docs
 |---|---|
 | Only well-formed frames: every bit outside counter, mode and target pinned, checksum holds. Torque configs refuse every angle frame. | `TestMazdaTorqueConfigRejectsAngle` |
 | Upstream's vehicle-model angle limits, a 250 deg/s rate cap, and the EPS's absolute cap. | `test_lateral_accel_limit_exact`, `test_rate_cap_at_a_crawl`, `test_cap_at_a_crawl` |
-| DRIVE only on fresh EPS feedback (0x6B2) from a known firmware build and calibration (0x6B3), with a fresh wheel angle and speed. | the `test_gate_*` tests |
+| DRIVE only on fresh EPS feedback (0x219) from a known firmware build and calibration (0x6B3), with a fresh wheel angle and speed. | the `test_gate_*` tests |
 | Never a repeated counter. | `test_release_keeps_the_counter_rule` |
 | After openpilot stops: STANDBY only, for at most 100 ms or until the camera's next frame. | `test_release_window_boundary`, `test_release_ends_on_the_camera` |
 
 The EPS's telemetry is read through `rx_unchecked`: when it is missing, DRIVE stays out but the mode stays valid.
+
+## Tire reads (`TPMS`)
+
+Mazda does not broadcast tire pressures. While the driver has the vehicle page open, openpilot asks the instrument
+cluster at 0x720 for them with UDS ReadDataByIdentifier: eight reads over 2 s, again every 30 s
+(`opendbc/sunnypilot/car/mazda/tpms.py`). The replies come on 0x728. 0x720 is in every TX list, with no relay check, but the
+tx hook passes only this one frame, on the main bus, with the bit. Nothing limits the rate: the read changes nothing in
+the car. Tests are in `TestMazdaTpmsSafety`.
+
+| Rule | Test |
+|---|---|
+| `03 22 2A DD 00 00 00 00` passes on bus 0 in every mode, DD a tire DID (0x05-0x08 pressure, 0x0A-0x0D temperature). | `test_tire_reads_pass_with_the_bit` |
+| Every other DID is refused. | `test_every_other_did_is_refused` |
+| Any other ISO-TP length, service or padding byte is refused. | `test_any_other_byte_refuses_the_read` |
+| A shorter frame, another bus and every other diagnostic address are refused. | `test_other_lengths_buses_and_addresses_are_refused` |
+| Without the bit nothing goes to 0x720; no other bit selects it. | `test_refused_without_the_bit` |
 
 ## What looks off
 
@@ -244,4 +269,5 @@ make into libsafety (3.2 M calls), with the state fields each call changed, and 
 
 Behaviour changes show up the same way. The standstill rule for the programming session changed only the UDS
 allowlist test and fuzz cases with `LONG`. The hold check changed no call, only how many bytes the redundancy test
-flips (the setup struct gained a field).
+flips (the setup struct gained a field). The tire reads changed only the TX list lengths, the setup struct's new field and
+the state the new tests leave for the next one.

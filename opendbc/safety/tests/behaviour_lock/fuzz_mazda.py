@@ -17,6 +17,7 @@ from opendbc.safety.tests.test_mazda import RETIRED_PCM_HOLD
 FLAGS = [MazdaSafetyFlags.LONG, MazdaSafetyFlags.EPS_HW, MazdaSafetyFlags.RADAR_RACE, RETIRED_PCM_HOLD,
          MazdaSafetyFlags.RACE_PROBE, MazdaSafetyFlags.ANGLE]
 STEPS = 1500
+ANGLE_IDENTS = [(0x16, 0x3F, 0xB6), (0x16, 0x1A, 0x15)]      # the listed angle firmware: build and CAL_ID
 
 
 def crz_info_cks(d):
@@ -73,9 +74,9 @@ class Gen:
     d = [r.randrange(256) for _ in range(8)]
     d[5] = (d[5] & 0xF8) | (0x07 if r.random() < 0.8 else r.randrange(8))
     reason = 0 if r.random() < 0.9 else r.choice([10, 12, r.randrange(16)])
-    ctr = 0 if r.random() < 0.05 else (self.nxt(0x6b2, 15) + 1)
+    ctr = 0 if r.random() < 0.05 else (self.nxt(0x219, 15) + 1)
     d[6] = (reason << 4) | ctr
-    d[7] = addr_cks(0x6B2, d)
+    d[7] = addr_cks(0x219, d)
     return d
 
   def angle_status(self):
@@ -87,7 +88,7 @@ class Gen:
       d[0] = r.randrange(256)
     d[1] = (page << 5) | (d[1] & 0x1F)
     if page == 0 and r.random() < 0.9:
-      d[4], d[5], d[6] = 0x12, 0x13, 0xB7
+      d[4], d[5], d[6] = r.choice(ANGLE_IDENTS)
     d[7] = addr_cks(0x6B3, d)
     return d
 
@@ -200,7 +201,7 @@ def test_fuzz(param, sp):
         last_ctrl = make(0x21c, bus, g.crz_ctrl())
         msg = last_ctrl
       elif kind < 0.28:
-        msg = make(0x6B2, bus, g.angle_fb())
+        msg = make(0x219, bus, g.angle_fb())
       elif kind < 0.33:
         msg = make(0x6B3, bus, g.angle_status())
       elif kind < 0.4:

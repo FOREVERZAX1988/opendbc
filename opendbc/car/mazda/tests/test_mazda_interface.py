@@ -18,8 +18,7 @@ from opendbc.car.mazda import angle as m1
 from opendbc.car.mazda.fingerprints import FW_VERSIONS
 from opendbc.car.mazda.tests.conftest import CAM_LKAS, CAM_LANEINFO, car_fw, car_interface, car_params, eps_fw, radar_fw
 from opendbc.car.mazda.values import ANGLE_EPS_FW, CAR, DBC, FW_QUERY_CONFIG, G46L_RADAR_FW, LKAS_LIMITS, STEER_TO_ZERO_EPS_FW, \
-  STEER_TO_ZERO_PLATFORMS, MazdaFlags, MazdaSafetyFlags
-from opendbc.sunnypilot.car.mazda.angle_mode import ANGLE_MODE_PARAM, car_fw_for_params
+  STEER_TO_ZERO_PLATFORMS, V6_EPS_FW, MazdaFlags, MazdaSafetyFlags
 
 Ecu = structs.CarParams.Ecu
 
@@ -29,9 +28,10 @@ STOCK_CX5_EPS_FW = b'K319-3210X-A-00' + b'\x00' * 9
 # The 2022 EPS hardware on firmware that keeps the 45 kph floor (THACO CX-5 2023), and a revision listed nowhere
 LEGACY_FW_EPS = b'K319-3210X-B-00' + b'\x00' * 9
 UNLISTED_EPS_FW = b'KSD5-3210X-D-00' + b'\x00' * 9
-# KSD5-3210X-C with the in-EPS angle loop, and a modified image the port does not know
-ANGLE_FW = b'KSD5+3210X+C+00' + b'\x00' * 9
-UNKNOWN_MODIFIED_EPS_FW = b'KSD5+3210X+D+00' + b'\x00' * 9
+# KSD5-3210X-C with the in-EPS angle loop: before V6 and V6, and a modified image the port does not know
+OLD_ANGLE_FW = b'KSD5+3210X+C+00' + b'\x00' * 9
+V6_FW = b'KSD5+3210X+D+00' + b'\x00' * 9
+UNKNOWN_MODIFIED_EPS_FW = b'KSD5+3210X+E+00' + b'\x00' * 9
 
 MIN_STEER_SPEED_STOCK_EPS = LKAS_LIMITS.DISABLE_SPEED * CV.KPH_TO_MS
 
@@ -50,13 +50,16 @@ EPS_PROJECTIONS = {
   "cx5_swapped_eps": (CAR.MAZDA_CX5, SWAPPED_EPS_FW, True, True),
   "cx5_legacy_fw": (CAR.MAZDA_CX5, LEGACY_FW_EPS, False, False),
   # the angle EPS is a steer-to-zero unit whichever way it steers: the same projection, in its own body and swapped
-  "cx5_2022_angle_eps": (CAR.MAZDA_CX5_2022, ANGLE_FW, True, True),
-  "cx5_angle_eps": (CAR.MAZDA_CX5, ANGLE_FW, True, True),
+  "cx5_2022_angle_eps": (CAR.MAZDA_CX5_2022, V6_FW, True, True),
+  "cx5_angle_eps": (CAR.MAZDA_CX5, V6_FW, True, True),
+  "cx5_2022_old_angle_eps": (CAR.MAZDA_CX5_2022, OLD_ANGLE_FW, True, True),
+  "cx5_old_angle_eps": (CAR.MAZDA_CX5, OLD_ANGLE_FW, True, True),
   "cx9_2021": (CAR.MAZDA_CX9_2021, None, False, False),
   "cx9_2021_stock_eps": (CAR.MAZDA_CX9_2021, b'TC3M-3210X-A-00' + b'\x00' * 9, False, False),
   "cx9": (CAR.MAZDA_CX9, None, False, False),
   "mazda3": (CAR.MAZDA_3, None, False, False),
   "mazda6": (CAR.MAZDA_6, None, False, False),
+  "mazda6_2016_stock_eps": (CAR.MAZDA_6, b'G46D-3210X-B-00' + b'\x00' * 9, False, False),
   # the first-generation radar speaks no track dialect: the swap lifts the floor, no teardown is offered
   "ke": (CAR.MAZDA_CX5_KE, None, False, False),
   "ke_swapped_eps": (CAR.MAZDA_CX5_KE, SWAPPED_EPS_FW, True, False),
@@ -83,7 +86,7 @@ class TestMazdaEps:
     candidate, fw, steer_to_zero, alpha_offered = EPS_PROJECTIONS[name]
     CP = car_params(candidate, car_fw=eps_fw(fw) if fw else None, alpha_long=alpha_long)
     assert not CP.dashcamOnly
-    angle_eps = fw in ANGLE_EPS_FW
+    angle_eps = fw == V6_FW
     assert CP.steerActuatorDelay == pytest.approx(m1.STEER_ACTUATOR_DELAY if angle_eps else 0.14, abs=5e-8)
     assert bool(CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.ANGLE.value) == angle_eps
     assert CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.EPS_HW.value
@@ -130,27 +133,35 @@ class TestMazdaEps:
     CP = CarInterface.get_params(candidate, gen_empty_fingerprint(), [], alpha_long=False, is_release=False, docs=True)
     assert not CP.dashcamOnly
 
-  @pytest.mark.parametrize("candidate", [CAR.MAZDA_CX5_2022, CAR.MAZDA_CX5])
+  @pytest.mark.parametrize("candidate", list(CAR))
   def test_the_angle_eps_steers_by_angle_with_the_race(self, candidate):
     # angle mode on: angle steering and the race together, the race's hold and the angle bit side by side
     for alpha_long in (False, True):
-      CP = car_params(candidate, car_fw=eps_fw(ANGLE_FW), alpha_long=alpha_long)
+      CP = car_params(candidate, car_fw=eps_fw(V6_FW), alpha_long=alpha_long)
+      race = alpha_long and Bus.radar in DBC[candidate]
+      assert not CP.dashcamOnly
       assert CP.steerControlType == structs.CarParams.SteerControlType.angle
       assert CP.flags & MazdaFlags.ANGLE_EPS
       param = CP.safetyConfigs[0].safetyParam
       assert param & MazdaSafetyFlags.ANGLE.value
-      assert bool(param & MazdaSafetyFlags.RADAR_RACE.value) == alpha_long
-      assert CP.openpilotLongitudinalControl == alpha_long
+      assert bool(param & MazdaSafetyFlags.RADAR_RACE.value) == race
+      assert CP.openpilotLongitudinalControl == race
 
-  def test_the_angle_eps_in_torque_mode_is_the_stock_unit_it_was_built_from(self):
-    assert ANGLE_EPS_FW == {ANGLE_FW} and ANGLE_EPS_FW < STEER_TO_ZERO_EPS_FW
-    assert FW_QUERY_CONFIG.fw_version_regex is not None and re.fullmatch(FW_QUERY_CONFIG.fw_version_regex, ANGLE_FW)
+  def test_both_angle_part_numbers_stay_recognised(self):
+    assert ANGLE_EPS_FW == {OLD_ANGLE_FW, V6_FW} and ANGLE_EPS_FW < STEER_TO_ZERO_EPS_FW and V6_EPS_FW == V6_FW
+    assert FW_QUERY_CONFIG.fw_version_regex is not None
+    for fw in ANGLE_EPS_FW:
+      assert re.fullmatch(FW_QUERY_CONFIG.fw_version_regex, fw)
+      assert fw in FW_VERSIONS[CAR.MAZDA_CX5_2022][(Ecu.eps, 0x730, None)]
+
+  @pytest.mark.parametrize("candidate", list(CAR))
+  def test_the_angle_eps_before_v6_is_the_stock_unit_it_was_built_from(self, candidate):
     for alpha_long in (False, True):
-      fw = car_fw_for_params(eps_fw(ANGLE_FW), {ANGLE_MODE_PARAM: "0"})
-      angle = car_params(CAR.MAZDA_CX5_2022, car_fw=fw, alpha_long=alpha_long)
-      stock = car_params(CAR.MAZDA_CX5_2022, car_fw=eps_fw(SWAPPED_EPS_FW), alpha_long=alpha_long)
-      assert angle.steerControlType == structs.CarParams.SteerControlType.torque
-      assert angle.to_dict() == stock.to_dict()
+      old = car_params(candidate, car_fw=eps_fw(OLD_ANGLE_FW), alpha_long=alpha_long)
+      stock = car_params(candidate, car_fw=eps_fw(SWAPPED_EPS_FW), alpha_long=alpha_long)
+      assert old.steerControlType == structs.CarParams.SteerControlType.torque and not old.dashcamOnly
+      a, b = old.to_dict(), stock.to_dict()
+      assert a.pop("carFw") != b.pop("carFw") and a == b   # carFw: what the EPS reported
 
   def test_an_unknown_modified_eps_is_dashcam_only(self):
     assert car_params(CAR.MAZDA_CX5_2022, car_fw=eps_fw(UNKNOWN_MODIFIED_EPS_FW)).dashcamOnly
@@ -203,7 +214,8 @@ class TestForeignRadar:
       fw = eps_fw(SWAPPED_EPS_FW) + ([car_fw(Ecu.engine, 0x7e0, part + b'\x00' * 16)] if part else [])
       return car_params(CAR.MAZDA_CX5_2022, car_fw=fw, alpha_long=True).safetyConfigs[0].safetyParam
     params = {param(part) for part in (b'PW8G-188K2-A', b'PX2G-188K2-H', b'PXFG-188K2-C', None)}
-    assert params == {MazdaSafetyFlags.EPS_HW.value | MazdaSafetyFlags.RADAR_RACE.value}
+    # the tire reads' bit rides along on every Mazda
+    assert params == {MazdaSafetyFlags.EPS_HW.value | MazdaSafetyFlags.RADAR_RACE.value | MazdaSafetyFlags.TPMS.value}
 
   def test_an_unknown_radar_keeps_the_stock_parse_path(self):
     # an unlisted newer revision of a working radar must not silently lose its tracks:

@@ -3,11 +3,14 @@ from collections import deque
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, DT_CTRL, create_button_events, structs, uds
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.carlog import carlog
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.mazda.angle import MARKER, MODE_DRIVE, SELF_CLEARING_CAUSES, AngleFeedback, Cause, HandsOn
+from opendbc.car.mazda.angle_v6 import LawWarning, LawWatch, LimitWatch
 from opendbc.car.mazda.coast import CoastModel
 from opendbc.car.mazda.radar_session import RadarSessionManager
-from opendbc.car.mazda.values import DBC, GAS_PRESSED_HOLD, GAS_PRESSED_ON, LKAS_LIMITS, CarControllerParams, MazdaFlags, radar_race, \
+from opendbc.car.mazda.unasked_torque import UnaskedTorque
+from opendbc.car.mazda.values import DBC, GAS_PRESSED_HOLD, GAS_PRESSED_ON, LKAS_LIMITS, CarControllerParams, MazdaFlags, race_echo_window_t, radar_race, \
   radar_teardown
 from opendbc.sunnypilot.car.mazda.carstate_ext import CarStateExt
 from opendbc.sunnypilot.car.mazda.mads import MadsCarState
@@ -20,6 +23,7 @@ LKAS_REARM_FRAMES = round(CarControllerParams.LKAS_REARM_T / DT_CTRL)
 LKAS_REARM_FAULT_FRAMES = round(CarControllerParams.LKAS_REARM_FAULT_T / DT_CTRL)
 # The angle EPS could not be put in DRIVE for this long while lateral is active: steerFaultTemporary
 ANGLE_UNAVAILABLE_ALERT_FRAMES = round(CarControllerParams.ANGLE_UNAVAILABLE_ALERT_T / DT_CTRL)
+ANGLE_FIRST_LATCH_ALERT_FRAMES = round(CarControllerParams.ANGLE_FIRST_LATCH_ALERT_T / DT_CTRL)
 ANGLE_SELF_CLEARING_FRAMES = round(CarControllerParams.ANGLE_SELF_CLEARING_T / DT_CTRL)
 ANGLE_STOCK_GATE_FRAMES = round(CarControllerParams.ANGLE_STOCK_GATE_T / DT_CTRL)
 ANGLE_STOCK_OVERRIDE_FRAMES = round(CarControllerParams.ANGLE_STOCK_OVERRIDE_T / DT_CTRL)
@@ -27,8 +31,6 @@ ANGLE_OWN_FRAME_FRAMES = round(CarControllerParams.ANGLE_OWN_FRAME_T / DT_CTRL)
 STEER_REFUSED_ALERT_FRAMES = round(CarControllerParams.STEER_REFUSED_ALERT_T / DT_CTRL)
 # The panda turned away one of our 0x243 frames this recently: the camera's frames are the ones reaching the EPS.
 LKAS_TX_BLOCKED_FRAMES = 10
-# The race frames the panda sent this long ago still explain the PCM's echo (values.RACE_*).
-RACE_ECHO_WINDOW_FRAMES = round(CarControllerParams.RACE_ECHO_WINDOW_T / DT_CTRL)
 RACE_RADAR_TAKEN_WINDOW_FRAMES = round(CarControllerParams.RACE_RADAR_TAKEN_WINDOW_T / DT_CTRL)
 RACE_FREEZE_FRAMES = round(CarControllerParams.RACE_FREEZE_T / DT_CTRL)
 RACE_SETTLE_FRAMES = round(CarControllerParams.RACE_SETTLE_T / DT_CTRL)
@@ -44,6 +46,8 @@ MAIN_CAN_WITNESSES = {"PEDALS": ("ACC_ACTIVE", round(0.2 / DT_CTRL)), "ENGINE_DA
 
 # EPB.HOLD_STATE once the body ECU has taken the standstill hold
 HOLD_STATE_HOLDING = 3
+# MSG_05 (0x9E) IGNITION_STATE while the car is on, 2 once it is switched off. panda reads the same bits as ignitionCan.
+IGNITION_STATE_RUN = 6
 
 
 def body_holds(pt) -> bool:
@@ -98,6 +102,10 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # as CarStateZP.lkasArming, which keeps lateral reading disabled to the driver meanwhile.
     self.lkas_arming = False
     self.lkas_arming_frames = 0
+    # The car has reported key-off: 0x9E left the run state after this drive saw it. Mostly ahead of the powertrain
+    # messages timing out (canError), and it holds until the car is on again. card publishes it as CarStateZP.keyOff.
+    self.key_off = False
+    self.ignition_run_seen = False
 
     self.distance_button = 0
     # The wheel's second distance button (farther). Upstream has one gapAdjustCruise type that
@@ -128,8 +136,9 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # cycle's race and radar accels over the echo's window; per cycle, the echoes of the radar's
     # command; how long the echo has been stale; how long the race has run free of the gas.
     self.race_frames_this_update: list[float] = []
-    self.race_accels: deque[list[float]] = deque(maxlen=RACE_ECHO_WINDOW_FRAMES + 1)
-    self.radar_accels: deque[list[float]] = deque(maxlen=RACE_ECHO_WINDOW_FRAMES + 1)
+    echo_window_frames = round(race_echo_window_t(CP) / DT_CTRL)
+    self.race_accels: deque[list[float]] = deque(maxlen=echo_window_frames + 1)
+    self.radar_accels: deque[list[float]] = deque(maxlen=echo_window_frames + 1)
     self.race_radar_taken: deque[int] = deque(maxlen=RACE_RADAR_TAKEN_WINDOW_FRAMES)
     self.race_echo_stale = False
     self.race_stale_frames = 0
@@ -161,6 +170,10 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # The camera's last CAM_LANEINFO payload and its staleness, latched by the interface.
     self.cam_laneinfo_raw: bytes | None = None
     self.cam_laneinfo_stale_frames = CAM_LANEINFO_FRESH_FRAMES
+    # The camera's own fault class (0 none) and its view monitor, from its last CAM_LANEINFO, logged by card
+    # as CarStateZP.cameraFaultClass and cameraViewMonitor.
+    self.camera_fault_class = 0
+    self.camera_view_monitor = False
     # The body ECU owns the standstill brake hold.
     self.body_hold = False
     # The DSC is braking for the cruise request, which holds the engine at fuel cut.
@@ -169,11 +182,16 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     self.coast_model = CoastModel() if radar_race(CP) else None
     self.coast = None
 
-    # The angle EPS (angle.py): its 0x6B2 / 0x6B3 telemetry (layout 5), fed raw by the interface and
+    # The angle EPS (angle.py): its 0x219 / 0x6B3 telemetry (layout 5), fed raw by the interface and
     # decoded there, every 0x6B3 page included (angle_fb.pages, angle_fb.cal_id), the DRIVE frames the
     # panda refused, and how long the controller has wanted DRIVE and could not send it.
     self.angle_eps = bool(CP.flags & MazdaFlags.ANGLE_EPS)
     self.angle_fb = AngleFeedback()
+    self.angle_watch = LimitWatch()   # V6's log-only checks (angle_v6.py): nothing here reads it
+    self.angle_law = LawWatch()       # V6: how the driver is told of a suspect steering law
+    self.angle_law_warning = LawWarning.OFF
+    self.unasked_torque = UnaskedTorque()   # the EPS steering on its own, openpilot engaged or not
+    self.angle_asked = False                # a 0x243 that asks for torque reached the EPS in the latest CAN batch (interface)
     self.angle_hands_on = HandsOn()
     self.angle_drive_rejected = 0
     self.angle_unavailable_frames = 0
@@ -325,6 +343,13 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     self.race_lost_cause = "inhibit" if inhibit else "radarTaken" if taken else "frozen" if frozen else "none"
     return inhibit or taken or frozen
 
+  def update_key_off(self, cp) -> None:
+    # Before the first 0x9E frame the parser reads 0, which is not run: only trust a change of state.
+    ignition_state = cp.vl["MSG_05"]["IGNITION_STATE"]
+    if ignition_state == IGNITION_STATE_RUN:
+      self.ignition_run_seen = True
+    self.key_off = self.ignition_run_seen and ignition_state != IGNITION_STATE_RUN
+
   def update_lkas_arming(self, lkas_setting_invalid: bool) -> None:
     # Armed on the setting's return (self.lkas_setting_invalid is still last frame's) until the EPS
     # lifts its re-arm block LKAS_REARM_T or more from the edge, or delivers torque first
@@ -444,7 +469,16 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       self.sas_deg = ret.steeringAngleDeg
       self.angle_fb.update(speed_kph=self.eps_speed * CV.MS_TO_KPH)
       self.angle_at_limit = self.angle_fb.at_limit
+      self.unasked_torque.update(self.angle_fb.now_ns, self.angle_asked, cp.vl_all["STEER_RATE"]["LKAS_EFFECTIVE"])
+      if self.unasked_torque.seen and not self.angle_fb.unasked_torque:
+        carlog.error({"event": "mazdaAngleEpsUnaskedTorque", "counts": self.lkas_effective, "v_ego": ret.vEgoRaw})
+      self.angle_fb.unasked_torque = self.unasked_torque.seen
+      # not once the EPS has ended steering itself (law_fault): there is nothing left to press CANCEL for
+      suspect = self.angle_fb.law_suspect and not self.angle_fb.law_fault
+      self.angle_law_warning = self.angle_law.update(suspect, ret.steeringTorque, ret.steeringAngleDeg)
       self.angle_fb.offset_check(self.sas_deg)
+      self.angle_watch.update(self.angle_fb, ret.vEgoRaw, ret.steeringAngleDeg, ret.steeringPressed or hands_on,
+                              self.lkas_effective)
 
     if not self.CP.flags & MazdaFlags.STEER_TO_ZERO_EPS:
       # LKAS is enabled at 52kph going up and disabled at 45kph going down
@@ -503,7 +537,8 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # Stock LKAS must be switched on: the EPS applies no LKAS torque otherwise. Off is LANE_LINES 0
     # (the LAS switch) or both CAM_SETTINGS intervention bits clear; a car that never sends
     # CAM_SETTINGS reads on (docs/zoompilot/mazda-lateral.md). A faulted camera also sends LANE_LINES 0,
-    # with its error bits set; that is the camera fault, not the switch.
+    # with its error bits set; that is the camera fault, not the switch. Not FAULT_CLASS: the camera sets
+    # ERR_BIT_1 with every class but 2, a passing condition that says nothing about the switch.
     if len(cp_cam.vl_all["CAM_SETTINGS"]["LKAS_INERVENTION_ON1"]) > 0:
       self.lkas_setting_on = any(cp_cam.vl["CAM_SETTINGS"][s] for s in ("LKAS_INERVENTION_ON1", "ILKAS_NTERVENTION_ON2"))
     camera_faulted = cp_cam.vl["CAM_LANEINFO"]["ERR_BIT"] == 1 or cp_cam.vl["CAM_LKAS"]["ERR_BIT_1"] == 1
@@ -585,8 +620,16 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       # A latched EPS fault (FAULT, or REASON 15 TRACK_FAULT: the EPS ended steering itself), a refused run start or a
       # telemetry timeout. At once and at any speed; it clears when the check does.
       monitor = self.angle_fb.monitor_blocked
-      angle_fault = ((self.angle_unavailable_frames >= ANGLE_UNAVAILABLE_ALERT_FRAMES and
-                      ret.vEgoRaw >= CarControllerParams.ANGLE_UNAVAILABLE_ALERT_MIN_SPEED) or monitor)
+      # the first reference of the host process gets ANGLE_FIRST_LATCH_ALERT_T, once: a wait that runs out into the alert
+      # spends it (first_latch_spent) and later ones get ANGLE_UNAVAILABLE_ALERT_T; a wait that changes cause keeps its frames
+      # and falls back to ANGLE_UNAVAILABLE_ALERT_T
+      first_latch = self.angle_fb.first_latch_wait
+      alert = ANGLE_FIRST_LATCH_ALERT_FRAMES if first_latch else ANGLE_UNAVAILABLE_ALERT_FRAMES
+      unavailable = (self.angle_unavailable_frames >= alert and
+                     ret.vEgoRaw >= CarControllerParams.ANGLE_UNAVAILABLE_ALERT_MIN_SPEED)
+      if unavailable and first_latch:
+        self.angle_fb.first_latch_spent = True
+      angle_fault = unavailable or monitor
       ret.steerFaultTemporary |= angle_fault
       self.angle_fault_cause = self.angle_fb.cause if angle_fault else Cause.NONE
       self.angle_fault_self_clearing = (angle_fault and not other_fault and not monitor and
@@ -601,6 +644,8 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # camera signals
     self.cam_lkas = cp_cam.vl["CAM_LKAS"]
     self.cam_laneinfo = cp_cam.vl["CAM_LANEINFO"]
+    self.camera_fault_class = int(self.cam_laneinfo["FAULT_CLASS"])
+    self.camera_view_monitor = self.cam_laneinfo["VIEW_MONITOR"] == 1
     self.hbc_request = cam_laneinfo_fresh and self.cam_laneinfo["BIT2"] == 1
     # The EPS's own fault; the camera's ERR_BIT_1 follows it (docs/zoompilot/mazda-lateral.md).
     ret.steerFaultPermanent = cp.vl["STEER_RATE"]["LKAS_FAULT"] == 1
@@ -640,6 +685,7 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       *self.main_on_lkas_events(ret, btns),
     ]
 
+    self.update_key_off(cp)
     CarStateExt.update_ext(self, ret, ret_sp, can_parsers)
 
     return ret, ret_sp
@@ -653,6 +699,8 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       ("CLUSTER_DISPLAY", float("nan")),
       # A body without the standstill hold never sends it a hold state, so it never gates canValid.
       ("EPB", float("nan")),
+      # Read for key-off only; a body that does not send it just never reports one.
+      ("MSG_05", float("nan")),
     ]
     if radar_teardown(CP):
       # Do not require liveness for frames intentionally absent after radar teardown.

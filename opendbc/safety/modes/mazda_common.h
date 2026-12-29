@@ -14,6 +14,7 @@
 #define MAZDA_STEER_TORQUE  0x240U
 #define MAZDA_ENGINE_DATA   0x202U
 #define MAZDA_PEDALS        0x165U
+#define MAZDA_TPMS_UDS      0x720U
 
 // CAN bus numbers
 #define MAZDA_MAIN 0
@@ -34,10 +35,15 @@
 // ignored.
 // Parked calibration of the race (openpilot's raceprobed, the Radar race test in Developer settings): the
 // race runs only while the radar's ACC is off and the car is stopped, where the PCM ignores the accel, and
-// the panda takes probe overrides. No car interface sets it.
+// never holds the bus. No car interface sets it.
 #define MAZDA_PARAM_RACE_PROBE 32U
 // The angle EPS (mazda_angle.h, MazdaSafetyFlags.ANGLE): 0x243 carries M1 angle frames only.
 #define MAZDA_PARAM_ANGLE 64U
+// With RADAR_RACE: this car's PCM keeps openpilot's last command through a read of the radar's frame, so the race holds the
+// bus only once the PCM's echo shows it missed one (mazda_race_slot).
+#define MAZDA_PARAM_RACE_FEW_HOLDS 128U
+// The vehicle page's tire reads over UDS (opendbc/sunnypilot/car/mazda/tpms.py): the interface sets it on every Mazda.
+#define MAZDA_PARAM_TPMS 256U
 // sunnypilot safety param: the TJA button is the MADS lateral switch
 #define MAZDA_PARAM_SP_TJA_BUTTON 1U
 

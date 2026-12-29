@@ -951,7 +951,7 @@ CM_ SG_ 1041 COUNTER_ALT "only increments on change";
 CM_ BO_ 1043 "Lamp signals do not seem universal on cars that use LKAS_ALT, but stalk signals do.";
 CM_ SG_ 1043 COUNTER_ALT "only increments on change";
 CM_ SG_ 1043 USE_ALT_LAMP "likely 1 on cars that use alt lamp signals";
-VAL_ 53 GEAR 0 "P" 5 "D" 6 "N" 7 "R";
+VAL_ 53 GEAR 0 "P" 4 "S" 5 "D" 6 "N" 7 "R";
 VAL_ 64 GEAR 0 "P" 5 "D" 6 "N" 7 "R";
 VAL_ 69 GEAR 0 "P" 5 "D" 6 "N" 7 "R";
 VAL_ 96 TRACTION_AND_STABILITY_CONTROL 0 "On" 5 "Limited" 1 "Off";
@@ -1220,3 +1220,77 @@ BO_ 147 CANFD_NAVI_PROFILE_093: 24 XXX
  SG_ PROLONG_UPDATE : 111|1@1+ (1,0) [0|1] "" XXX
  SG_ PROLONG_PATH_INDEX : 112|6@1+ (1,0) [0|63] "" XXX
  SG_ PROLONG_PROFILE_TYPE : 118|5@1+ (1,0) [0|31] "" XXX
+
+; Ported from cp (stock vNAVI CAN decode). Byte-exact copies of the cp
+; generator definitions so recorded logs decode identically on both forks.
+
+BO_ 1187 HDA_INFO_4A3: 8 XXX
+ SG_ LinkClass : 0|3@1+ (1,0) [0|7] "" XXX
+ SG_ Frwinfo : 3|3@1+ (1,0) [0|7] "" XXX
+ SG_ SpeedUnit : 6|2@1+ (1,0) [0|3] "" XXX
+ SG_ SPEED_LIMIT : 15|8@0+ (1,0) [0|255] "" XXX
+ SG_ CountryCode : 16|10@1+ (1,0) [0|1023] "" XXX
+ SG_ MapSource : 27|3@1+ (1,0) [0|7] "" XXX
+ SG_ TollExist : 30|2@1+ (1,0) [0|3] "" XXX
+ SG_ TunnelExist : 38|2@1+ (1,0) [0|3] "" XXX
+ SG_ NEW_SIGNAL_6 : 47|24@0+ (1,0) [0|16777215] "" XXX
+
+BO_ 868 CANFD_HDA_INFO_364: 16 XXX
+ SG_ LinkClass : 64|3@1+ (1,0) [0|7] "" XXX
+ SG_ Frwinfo : 67|3@1+ (1,0) [0|7] "" XXX
+ SG_ SpeedUnit : 70|2@1+ (1,0) [0|3] "" XXX
+ SG_ SPEED_LIMIT : 79|8@0+ (1,0) [0|255] "km/h" XXX
+ SG_ CountryCode : 80|10@1+ (1,0) [0|1023] "" XXX
+ SG_ MapSource : 91|3@1+ (1,0) [0|7] "" XXX
+ SG_ TollExist : 94|2@1+ (1,0) [0|3] "" XXX
+ SG_ TunnelExist : 102|2@1+ (1,0) [0|3] "" XXX
+
+BO_ 1210 NEW_MSG_4BA: 8 XXX
+ SG_ PROSHORT_OFFSET : 0|13@1+ (1,0) [0|8191] "m" XXX
+ SG_ PROSHORT_PATH_INDEX : 13|6@1+ (1,0) [0|63] "" XXX
+ SG_ PROSHORT_CYCLIC_COUNTER : 19|2@1+ (1,0) [0|3] "" XXX
+ SG_ PROSHORT_ACCURACY : 21|2@1+ (1,0) [0|3] "" XXX
+ SG_ PROSHORT_DISTANCE : 23|10@1+ (1,0) [0|1023] "m" XXX
+ SG_ PROSHORT_VALUE_0 : 33|10@1+ (1,0) [0|1023] "" XXX
+ SG_ PROSHORT_VALUE_1 : 43|10@1+ (1,0) [0|1023] "" XXX
+ SG_ PROSHORT_PROFILE_TYPE : 53|5@1+ (1,0) [0|31] "" XXX
+
+BO_ 1207 NEW_MSG_4B7: 8 XXX
+ SG_ PROSHORT_OFFSET : 0|13@1+ (1,0) [0|8191] "m" XXX
+ SG_ PROSHORT_PATH_INDEX : 13|6@1+ (1,0) [0|63] "" XXX
+ SG_ PROSHORT_CYCLIC_COUNTER : 19|2@1+ (1,0) [0|3] "" XXX
+ SG_ PROSHORT_ACCURACY : 21|2@1+ (1,0) [0|3] "" XXX
+ SG_ PROSHORT_DISTANCE : 23|10@1+ (1,0) [0|1023] "" XXX
+ SG_ PROSHORT_VALUE_0 : 33|10@1+ (1,0) [0|1023] "" XXX
+ SG_ PROSHORT_VALUE_1 : 43|10@1+ (1,0) [0|1023] "" XXX
+ SG_ PROSHORT_PROFILE_TYPE : 53|5@1+ (1,0) [0|31] "" XXX
+
+BO_ 1200 NEW_MSG_4B0: 8 XXX
+ SG_ PROSHORT_OFFSET : 0|13@1+ (1,0) [0|8191] "m" XXX
+ SG_ PROSHORT_PATH_INDEX : 13|6@1+ (1,0) [0|63] "" XXX
+ SG_ PROSHORT_CYCLIC_COUNTER : 19|2@1+ (1,0) [0|3] "" XXX
+ SG_ PROSHORT_ACCURACY : 21|2@1+ (1,0) [0|3] "" XXX
+ SG_ PROSHORT_DISTANCE : 23|10@1+ (1,0) [0|1023] "" XXX
+ SG_ PROSHORT_VALUE_0 : 33|10@1+ (1,0) [0|1023] "" XXX
+ SG_ PROSHORT_VALUE_1 : 43|10@1+ (1,0) [0|1023] "" XXX
+ SG_ PROSHORT_PROFILE_TYPE : 53|5@1+ (1,0) [0|31] "" XXX
+
+BO_ 1205 NEW_MSG_4B5: 8 XXX
+ SG_ BYTE_1 : 7|8@0+ (1,0) [0|255] "" XXX
+ SG_ BYTE_2 : 15|8@0+ (1,0) [0|255] "" XXX
+ SG_ BYTE_3 : 23|8@0+ (1,0) [0|255] "" XXX
+ SG_ BYTE_4 : 31|8@0+ (1,0) [0|255] "" XXX
+ SG_ BYTE_5 : 39|8@0+ (1,0) [0|255] "" XXX
+ SG_ BYTE_6 : 47|8@0+ (1,0) [0|255] "" XXX
+ SG_ BYTE_7 : 55|8@0+ (1,0) [0|255] "" XXX
+ SG_ BYTE_8 : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 1215 NEW_MSG_4BF: 8 XXX
+ SG_ STUB_OFFSET : 0|13@1+ (1,0) [0|8191] "m" XXX
+ SG_ STUB_PATH_INDEX : 13|6@1+ (1,0) [0|63] "" XXX
+ SG_ STUB_CYCLIC_COUNTER : 19|2@1+ (1,0) [0|3] "" XXX
+ SG_ STUB_SUB_PATH_FLAGS : 21|3@1+ (1,0) [0|7] "" XXX
+ SG_ STUB_BRANCH_TYPE : 24|8@1+ (1,0) [0|255] "" XXX
+ SG_ STUB_ROAD_ATTR : 32|8@1+ (1,0) [0|255] "" XXX
+ SG_ STUB_TURN_ANGLE : 40|8@1- (1.40625,0) [-180|178.59375] "deg" XXX
+ SG_ STUB_LANE_FOW : 48|8@1+ (1,0) [0|255] "" XXX
