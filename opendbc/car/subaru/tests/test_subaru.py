@@ -22,7 +22,10 @@ class TestSubaruFingerprint(unittest.TestCase):
 
 class TestSubaruAngleControl(unittest.TestCase):
   def setUp(self):
-    self.CI = CarInterface(CarInterface.get_non_essential_params(CAR.SUBARU_CROSSTREK_2025))
+    CP = CarInterface.get_non_essential_params(CAR.SUBARU_CROSSTREK_2025)
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.SUBARU_CROSSTREK_2025)
+    self.CI = CarInterface(CP, CP_SP)
+    self.CC_SP = structs.CarControlSP()
     self.CI.update([])
     self.VM = VehicleModel(get_safety_CP())
     self.params = CarControllerParams(self.CI.CP)
@@ -32,8 +35,8 @@ class TestSubaruAngleControl(unittest.TestCase):
     self.CI.CS.out.vEgo = self.CI.CS.out.vEgoRaw = v_ego
     self.CI.CS.out.steeringAngleDeg = wheel_angle
     CC = structs.CarControl(latActive=lat_active, actuators=structs.CarControl.Actuators(steeringAngleDeg=desired_angle)).as_reader()
-    actuators, can_sends = self.CI.apply(CC)
-    can_sends += self.CI.apply(CC)[1]  # one steering message every two frames
+    actuators, can_sends = self.CI.apply(CC, self.CC_SP)
+    can_sends += self.CI.apply(CC, self.CC_SP)[1]  # one steering message every two frames
     self.cp.update([(0, can_sends)])
     msg = self.cp.vl["ES_LKAS_ANGLE"]
     self.assertAlmostEqual(msg["LKAS_Output"], actuators.steeringAngleDeg, delta=0.01)
@@ -92,8 +95,8 @@ class TestSubaruAngleControl(unittest.TestCase):
       self.CI.CS.out.brakePressed = brake
       self.CI.CS.out.stockAeb = aeb
       CC = structs.CarControl(cruiseControl=structs.CarControl.CruiseControl(cancel=cancel)).as_reader()
-      self.assertEqual([(0x390, dat, 2)] * 2, [msg for msg in self.CI.apply(CC)[1] if msg[0] in (0x221, 0x390)])
+      self.assertEqual([(0x390, dat, 2)] * 2, [msg for msg in self.CI.apply(CC, self.CC_SP)[1] if msg[0] in (0x221, 0x390)])
 
     # nothing to forward
     self.CI.update([])
-    self.assertFalse(any(msg[0] == 0x390 for msg in self.CI.apply(CC)[1]))
+    self.assertFalse(any(msg[0] == 0x390 for msg in self.CI.apply(CC, self.CC_SP)[1]))
