@@ -20,6 +20,7 @@ from opendbc.car.mazda.tests.conftest import (CRZ_CTRL, CRZ_INFO, DBC_NAME, RADA
                                               parse_frame, step, step_teardown)
 from opendbc.car.mazda.values import CAR, DBC, RACE_PLATFORMS, STEER_TO_ZERO_EPS_FW, CarControllerParams, MazdaFlags, MazdaSafetyFlags, \
   race_echo_window_t
+from opendbc.sunnypilot.car.mazda import long_mode
 from opendbc.sunnypilot.car.mazda.long_mode import HOLD_KEPT, HOLD_PARAM, HOLD_RACE_FAILED, RADAR_MODE_PARAM, RADAR_MODE_RACE, STOCK_CRUISE_PARAM, \
   LongOffer, apply_long_mode, car_long_offer
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
@@ -546,6 +547,20 @@ class TestLongOffer:
     assert not CP.openpilotLongitudinalControl
     assert not CP.flags & MazdaFlags.RADAR_TEARDOWN
     assert not CP.safetyConfigs[0].safetyParam & (MazdaSafetyFlags.LONG | MazdaSafetyFlags.RADAR_RACE)
+
+  @pytest.mark.parametrize("model, race", [("comma tici\x00", False), ("comma tizi\x00", True), ("comma mici\x00", True)])
+  def test_no_race_on_a_comma_three(self, model, race, tmp_path, monkeypatch):
+    # its panda has no race slot driver: the alpha switch and the teardown, whatever radar mode is set
+    (tmp_path / "model").write_text(model)
+    monkeypatch.setattr(long_mode, "DEVICE_MODEL", tmp_path / "model")
+    monkeypatch.setattr(long_mode, "panda_can_race", long_mode.panda_can_race.__wrapped__)
+    params = {RADAR_MODE_PARAM: RADAR_MODE_RACE}
+    CP = set_up_car(alpha_long=True, car_fw=[pcm_fw()], params=params)
+    assert offer(CP, **params) == (LongOffer(stock_switch=True, on=True, race=True) if race else LongOffer(alpha_switch=True, on=True))
+    param = CP.safetyConfigs[0].safetyParam
+    assert bool(param & MazdaSafetyFlags.RADAR_RACE) == race and bool(param & MazdaSafetyFlags.LONG) != race
+    assert bool(CP.flags & MazdaFlags.RADAR_TEARDOWN) != race
+    assert set_up_car(alpha_long=False, car_fw=[pcm_fw()]).openpilotLongitudinalControl == race
 
   @pytest.mark.parametrize("hold", [HOLD_KEPT, HOLD_RACE_FAILED])
   def test_a_car_held_on_the_alpha_interface(self, hold):

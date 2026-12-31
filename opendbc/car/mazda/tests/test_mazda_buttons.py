@@ -69,8 +69,7 @@ class TestCancel:
 
   def test_radar_teardown_cancels_through_the_brake(self, teardown_cc, teardown_cs):
     # no live radar to take the car back: the teardown's cancel is unchanged
-    teardown_cs.radar_was_silenced = True
-    assert CRZ_BTNS in cancel_frames(teardown_cc, teardown_cs, friction_braking=True)
+    assert CRZ_BTNS in cancel_frames(teardown_cc, teardown_cs, friction_braking=True, radar_was_silenced=True)
 
 
 class TestCancelSettle:
