@@ -214,7 +214,7 @@ def car_control_sp(handback=False, lead_d_rel=12.0, lead_v_rel=0.0, send_button=
 # CarState seeded without a bus
 
 def set_car_state(cs: CarState, out=None, *, friction_braking=False,
-                  radar_acc_active=True, radar_accel=0., radar_hold=False, body_hold=False,
+                  radar_acc_active=True, radar_accel=0., radar_hold=False, body_hold=False, i_stopped=False,
                   lkas_blocked=False, lkas_effective=0, steer_startup_hold=False, lkas_allowed_speed=True, hud_fitted=True, lkas_rejected=0,
                   crz_btns_counter=0,
                   cancel_button=0, accel_button=0, decel_button=0,
@@ -244,6 +244,7 @@ def set_car_state(cs: CarState, out=None, *, friction_braking=False,
   cs.steer_startup_hold = steer_startup_hold
   cs.lkas_allowed_speed = lkas_allowed_speed
   cs.hud_fitted = hud_fitted
+  cs.i_stopped = i_stopped
   cs.lkas_rejected = lkas_rejected
   cs.crz_btns_counter = crz_btns_counter
   cs.cancel_button = cancel_button
@@ -315,7 +316,7 @@ def split_inputs(kwargs):
 def step(cc: CarController, cs: CarState, **kwargs):
   """One full CarController.update() frame. Returns (actuators, can_sends)."""
   cc_kw, cc_sp_kw, cs_kw = split_inputs(kwargs)
-  set_car_state(cs, **cs_kw)
+  (set_teardown_state if cc.radar_teardown else set_car_state)(cs, **cs_kw)
   return cc.update(car_control(**cc_kw), car_control_sp(**cc_sp_kw), cs, 0)
 
 

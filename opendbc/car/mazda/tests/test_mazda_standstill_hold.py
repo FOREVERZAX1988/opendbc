@@ -5,12 +5,13 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 The StandstillHold state machine on its own: the hold, the body-latched relax, the release
-debounce and its firm-plan shortcut, the RESUME_UNLATCHING pulse and its one retry.
+debounce and its firm-plan shortcut, the RESUME_UNLATCHING pulse and its one retry, and the restart
+of an i-stopped engine.
 """
 import pytest
 
 from opendbc.car import DT_CTRL
-from opendbc.car.mazda.longitudinal import (RELEASE_ACCEL, RELEASE_DEBOUNCE_FRAMES, RELEASE_FIRM_ACCEL, RELEASE_FIRM_FRAMES,
+from opendbc.car.mazda.longitudinal import (ENGINE_RESTART_FRAMES, RELEASE_ACCEL, RELEASE_DEBOUNCE_FRAMES, RELEASE_FIRM_ACCEL, RELEASE_FIRM_FRAMES,
                                             RELEASE_SETTLE_FRAMES, RESUME_REPULSE_FRAMES, RESUME_UNLATCH_LATCHED_FRAMES,
                                             STOP_SPEED, StandstillHold)
 
@@ -30,11 +31,13 @@ def drive(sm, frames, **kwargs):
   return sm
 
 
-def latched_release(sm):
+def latched_release(sm, i_stopped=False):
   # a body-latched hold released by the plan: the first pulse fires with the release
   drive(sm, 1, stopping=True)
   drive(sm, 100, stopping=True, standstill=True, body_hold=True)
-  drive(sm, RELEASE_DEBOUNCE_FRAMES, standstill=True, body_hold=True, plan_accel=GENTLE)
+  drive(sm, 100, stopping=True, standstill=True, body_hold=True, i_stopped=i_stopped)
+  assert sm.car_has_hold and not sm.restarting_engine and not sm.resume_unlatching
+  drive(sm, RELEASE_DEBOUNCE_FRAMES, standstill=True, body_hold=True, plan_accel=GENTLE, i_stopped=i_stopped)
   assert sm.latched_release and sm.resume_unlatching
 
 
@@ -484,3 +487,72 @@ def test_long_disengage_forgets_the_retry():
   latched_release(sm)
   drive(sm, 1, long_engaged=False)
   assert sm.latched_frames == 0 and not sm.repulsed and not sm.latched_release
+
+
+# i-stop: the body does not answer the pulse until the engine is back
+
+def i_stopped_release(sm):
+  latched_release(sm, i_stopped=True)
+  assert sm.restarting_engine
+
+
+def test_the_pulse_lasts_through_an_engine_restart():
+  """Stock on a CX-5: the pulse up 0.48 s, from the RES press until the body lets go, 20 ms after the engine runs."""
+  sm = StandstillHold()
+  i_stopped_release(sm)
+  for _ in range(int(0.4 / DT_CTRL)):
+    drive(sm, 1, standstill=True, body_hold=True, i_stopped=True, plan_accel=GENTLE)
+    assert sm.restarting_engine and sm.resume_unlatching and not sm.stop_bits
+  # the engine runs: no more RES, and the pulse plays out its length as on any other release
+  drive(sm, 1, standstill=True, body_hold=True, plan_accel=GENTLE)
+  assert not sm.restarting_engine and sm.resume_unlatching
+  drive(sm, RESUME_UNLATCH_LATCHED_FRAMES, standstill=True, plan_accel=GENTLE)
+  assert not sm.resume_unlatching and not sm.holding
+
+
+def test_the_restart_outlasts_the_body_letting_go():
+  # stock CX-9 stops: HOLD_STATE leaves HOLDING 60 ms into the pulse, the engine runs 0.3 s later
+  sm = StandstillHold()
+  i_stopped_release(sm)
+  drive(sm, int(0.3 / DT_CTRL), standstill=True, i_stopped=True, plan_accel=GENTLE)
+  assert sm.restarting_engine
+
+
+def test_an_engine_that_does_not_start_is_given_up_on():
+  sm = StandstillHold()
+  i_stopped_release(sm)
+  drive(sm, ENGINE_RESTART_FRAMES + RESUME_UNLATCH_LATCHED_FRAMES, standstill=True, body_hold=True, i_stopped=True, plan_accel=GENTLE)
+  for _ in range(3 * RESUME_REPULSE_FRAMES):
+    drive(sm, 1, standstill=True, body_hold=True, i_stopped=True, plan_accel=GENTLE)
+    assert not sm.restarting_engine and not sm.resume_unlatching
+  # back later by itself, the body is asked once more
+  drive(sm, RESUME_REPULSE_FRAMES, standstill=True, body_hold=True, plan_accel=GENTLE)
+  assert sm.resume_unlatching
+
+
+def test_a_new_request_to_move_tries_the_engine_again():
+  sm = StandstillHold()
+  i_stopped_release(sm)
+  drive(sm, 2 * ENGINE_RESTART_FRAMES, standstill=True, body_hold=True, i_stopped=True, plan_accel=GENTLE)
+  assert not sm.restarting_engine
+  drive(sm, 1, stopping=True, standstill=True, body_hold=True, i_stopped=True)
+  drive(sm, RELEASE_DEBOUNCE_FRAMES, standstill=True, body_hold=True, i_stopped=True, plan_accel=GENTLE)
+  assert sm.restarting_engine and sm.resume_unlatching
+
+
+def test_a_plan_that_stops_during_the_restart_keeps_the_hold():
+  sm = StandstillHold()
+  i_stopped_release(sm)
+  # no RES and no pulse from the first frame, so the engine already on its way back finds the car held
+  for i_stopped in [True] * 20 + [False] * 100:
+    drive(sm, 1, stopping=True, standstill=True, body_hold=True, i_stopped=i_stopped)
+    assert sm.car_has_hold and not sm.restarting_engine and not sm.resume_unlatching
+
+
+@pytest.mark.parametrize("override", [dict(gas_pressed=True), dict(long_engaged=False), dict(radar_hold=True), dict(standstill=False)],
+                         ids=["driver_gas", "disengaged", "radar_hold", "moving"])
+def test_what_ends_the_restart(override):
+  sm = StandstillHold()
+  i_stopped_release(sm)
+  drive(sm, 1, **{**dict(standstill=True, body_hold=True, i_stopped=True, plan_accel=GENTLE), **override})
+  assert not sm.restarting_engine

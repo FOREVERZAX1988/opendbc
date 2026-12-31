@@ -374,6 +374,7 @@ BO_ 120 BRAKE: 8 XXX
  SG_ VEHICLE_ACC_Y : 8|13@0+ (0.001,-4.096) [-4.096|4.096] "m/s^2" XXX
 
 BO_ 304 GEAR_RELATED: 8 XXX
+ SG_ I_STOP_STATE : 31|4@0+ (1,0) [0|15] "" XXX
  SG_ NEW_SIGNAL_1 : 55|8@0+ (1,0) [0|255] "" XXX
  SG_ NEW_SIGNAL_2 : 47|8@0+ (1,0) [0|255] "" XXX
 
@@ -867,6 +868,7 @@ BO_ 1715 EPS_ANGLE_STATUS: 8 XXX
 
 
 CM_ SG_ 357 GEAR "13P, 26R, 13N, 24D";
+CM_ SG_ 304 I_STOP_STATE "the PCM's i-stop (engine auto stop); a car without it never leaves 1 to 3. RESTARTING lasts until the car has moved off";
 CM_ SG_ 543 ACCEL_CMD_ECHO "the PCM's 8-bit echo of the CRZ_INFO ACCEL_CMD it accepted; 4.0 while the radar is not commanding";
 CM_ SG_ 543 CRUISE_INHIBIT "the PCM's latched radar-cruise inhibit";
 CM_ SG_ 539 CHKSUM "inverted sum of bytes 0-6, excluding the STOPPING and RESUME_UNLATCHING bits";
@@ -954,6 +956,7 @@ CM_ SG_ 1143 REAR_CT_ALERT "Rear Cross Traffic Alert";
 CM_ SG_ 1056 COOLANT_TEMP "The usual -40 C bias: 521 drives of the CX-5, CX-8, CX-9, Mazda 3 and Mazda 6 read 10 C on the coldest start, around 90 C warm and never over 97 C";
 CM_ SG_ 1056 OUTDOOR_TEMP "10 bits: 521 drives from March to December read -4.5..37.3 C and follow the season, and one freezing drive steps 511, 512, 511 through 0 C";
 VAL_ 552 GEAR 1 "P" 2 "R" 3 "N" 4 "D" ;
+VAL_ 304 I_STOP_STATE 3 "NOT_AVAILABLE" 5 "STOP_REQUESTED" 6 "STOPPING" 7 "STOPPED" 9 "RESTARTING" 10 "READY" ;
 VAL_ 121 HOLD_STATE 1 "INIT" 2 "IDLE" 3 "HOLDING" 5 "RELEASING" ;
 VAL_ 540 RADAR_HAS_LEAD 0 "NO LEAD" 1 "HAS LEAD" ;
 VAL_ 540 RADAR_LEAD_RELATIVE_DISTANCE 0 "NO LEAD" 1 "FARTHEST" 2 "4" 3 "3" 4 "2" 5 "NEAREST" ;

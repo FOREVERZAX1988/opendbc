@@ -257,6 +257,23 @@ class TestHudFitted:
     assert CI.CS.hud_fitted == expected
 
 
+@pytest.mark.parametrize("state, rpm, expected", [
+  (3, 0, False),      # a car without i-stop, its engine not running
+  (10, 700, False),   # driving
+  (5, 700, False),    # asked to stop, still running
+  (6, 700, False), (6, 440, True),
+  (7, 0, True),
+  (9, 0, True), (9, 640, False),  # restarting until the car moves off, the engine back long before
+])
+def test_i_stopped(state, rpm, expected):
+  """GEAR_RELATED.I_STOP_STATE through a stop of a 2025 CX-5, 2026-12-30."""
+  pk = packer()
+  CI = car_interface(alpha_long=True)
+  for i in range(2):
+    feed(CI, i, pk.make_can_msg("GEAR_RELATED", 0, {"I_STOP_STATE": state}), pk.make_can_msg("ENGINE_DATA", 0, {"RPM": rpm}))
+  assert CI.CS.i_stopped == expected
+
+
 class TestCruiseStandstill:
   """The cruise standstill is the hold stock MRCC owns: controlsd presses RES on it, and LongControl
   waits for it to end before starting (starting_condition needs `not cruise_standstill`).
