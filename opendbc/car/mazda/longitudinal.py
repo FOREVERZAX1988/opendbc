@@ -13,6 +13,8 @@ from opendbc.car.mazda.values import CarControllerParams
 RESUME_UNLATCH_LATCHED_FRAMES = int(0.18 / DT_CTRL)
 # Retry one unanswered body-latched release after this, the body still holding, then return control to the plan.
 RESUME_REPULSE_FRAMES = int(1.0 / DT_CTRL)
+# Bring an i-stopped engine back for at most this long per release.
+ENGINE_RESTART_FRAMES = int(2.0 / DT_CTRL)
 # Debounce movement requests before releasing a standstill hold.
 RELEASE_DEBOUNCE_FRAMES = int(0.2 / DT_CTRL)
 # A plan above RELEASE_FIRM_ACCEL is a firm request to move and fills the debounce in
@@ -137,6 +139,9 @@ class StandstillHold:
   no bits, no pulse, only the plan's release debounce keeps running. The stop is then held or
   released on the frame the radar lets go, instead of being held again for a fresh debounce
   while the plan already asks to move.
+
+  A latched release with the engine off (i-stop) also asks the controller for RES (restarting_engine)
+  and holds the pulse until the engine runs, as stock does (docs/zoompilot/mazda-longitudinal.md, i-stop).
   """
 
   def __init__(self, commit_stop: bool = True):
@@ -154,9 +159,12 @@ class StandstillHold:
     self.latched_frames = 0  # frames waiting for the body ECU to release its hold
     self.repulsed = False
     self.standstill_frames = 0
+    self.restarting_engine = False
+    self.restart_frames = 0
 
   def update(self, long_engaged: bool, stopping: bool, standstill: bool,
-             plan_accel: float, body_hold: bool, gas_pressed: bool, v_ego: float, radar_hold: bool = False) -> None:
+             plan_accel: float, body_hold: bool, gas_pressed: bool, v_ego: float, radar_hold: bool = False,
+             i_stopped: bool = False) -> None:
     self.just_released = False
     if not long_engaged:
       self._reset()
@@ -197,9 +205,21 @@ class StandstillHold:
       self.just_released = True
       self.latched_frames = 0
       self.repulsed = False
+      self.restart_frames = 0
 
-    # Retry one unanswered body-latched release so a positive plan cannot remain blocked.
-    if self.latched_release and not self.holding and standstill and body_hold and not gas_pressed:
+    releasing = self.latched_release and not self.holding and standstill and not gas_pressed
+    # Not only while the body holds: a CX-9's lets go on the pulse before the engine is back.
+    self.restarting_engine = releasing and i_stopped and self.restart_frames < ENGINE_RESTART_FRAMES
+    if self.restarting_engine:
+      self.restart_frames += 1
+      self.unlatch_frames = RESUME_UNLATCH_LATCHED_FRAMES
+    elif self.holding and i_stopped:
+      # The plan stopped again before the engine was back: take the pulse down before the body answers it.
+      self.unlatch_frames = 0
+
+    # Retry one unanswered body-latched release so a positive plan cannot remain blocked. An engine that is
+    # off is why the body does not answer, so the wait starts once it runs.
+    if releasing and body_hold and not i_stopped:
       self.latched_frames += 1
       if self.latched_frames >= RESUME_REPULSE_FRAMES and not self.repulsed and self.unlatch_frames == 0:
         self.unlatch_frames = RESUME_UNLATCH_LATCHED_FRAMES
