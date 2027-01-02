@@ -6,6 +6,8 @@ See the LICENSE.md file in the root directory for more details.
 """
 
 from collections.abc import Callable
+from functools import cache
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from opendbc.car import Bus, structs
@@ -33,6 +35,19 @@ HOLD_KEPT = 1         # set up on alpha long by the teardown before the default 
 HOLD_RACE_FAILED = 2  # the race failed its first drives here (sunnypilot selfdrive/car/race_trial.py)
 
 
+DEVICE_MODEL = Path("/sys/firmware/devicetree/base/model")
+
+
+@cache
+def panda_can_race() -> bool:
+  """Not the comma three's: its STM32F4 has no race slot driver (panda board/drivers/race_none.h), so openpilot's
+  accel would go nowhere while the car's own cruise drove on."""
+  try:
+    return "comma tici" not in DEVICE_MODEL.read_text()
+  except OSError:
+    return True  # a PC
+
+
 class LongOffer(NamedTuple):
   """How a car is offered openpilot longitudinal, and what its settings make of it. For card, the settings screens
   and sunnylink alike, so they cannot disagree."""
@@ -48,11 +63,12 @@ class LongOffer(NamedTuple):
 def long_offer(candidate, capable: bool, car_fw, get: Callable[[str], Any], alpha_long: bool) -> LongOffer:
   """From the platform, the firmware and the settings alone: card asks before CarParams exists (capable from
   values.long_capable), the settings screens of a CarParams from any earlier start (its alphaLongitudinalAvailable).
-  An unread engine part cannot be held against the deny list, so the race is not offered on one."""
+  An unread engine part cannot be held against the deny list, so the race is not offered on one. Nor is it on a
+  comma three (panda_can_race): a Mazda there has the alpha switch and the teardown."""
   if not capable:
     return LongOffer()
   engine = [fw.fwVersion for fw in car_fw if fw.ecu == 'engine']
-  offered = bool(engine) and not race_denied(engine)
+  offered = bool(engine) and not race_denied(engine) and panda_can_race()
   supported = offered and candidate in RACE_PLATFORMS
   hold = _int(get(HOLD_PARAM))
   if supported and hold == HOLD_NONE:
